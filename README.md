@@ -63,7 +63,7 @@ pmerge , clear
 
 | Option               | Description                                                  |
 | -------------------- | ------------------------------------------------------------ |
-| `keepusing(varlist)` | Variables to keep. `*` = all, `a.*` = master all, `b.*` = using all |
+| `keepusing(varlist)` | Using variables to keep; master kept unless an `a.` column is named. `*` = all, `a.*` = master all, `b.*` = using all |
 | `keepcase(spec)`     | CASE WHEN for key columns. Format: `a.col b.col alias | ...` |
 | `jointype(type)`     | LEFT / RIGHT / INNER / FULL / CROSS. Default: FULL           |
 | `where(condition)`   | SQL WHERE filter applied after JOIN                          |
@@ -151,6 +151,23 @@ By default, `pmerge` generates a `_merge` variable (forces FULL JOIN):
 | 3     | matched     | Observation matched from both |
 
 Use `nogenerate` to suppress, or `generate(varname)` to customize the variable name.
+
+## keepusing keeps the master by default
+
+As with Stata's `merge`, all master variables are kept when `keepusing()` names no `a.` column, so `keepusing(x1 x2)` and `keepusing(b.x1 b.x2)` both return the master data plus `x1` and `x2`. Naming any `a.` column switches to an explicit list:
+
+```stata
+pmerge "a.id=b.id" using "u.dta", keepusing(x1) nogen join(LEFT)        // master + x1
+pmerge "a.id=b.id" using "u.dta", keepusing(a.id b.x1) nogen join(LEFT)  // id and x1 only
+```
+
+Versions before 0.1.4 always used the explicit list, so `keepusing(x1 x2)` silently dropped every master variable unless `a.*` was added.
+
+## Variables named after Stata keywords
+
+The Parquet reader renames columns called `do`, `end`, `local` and other Stata or Mata keywords to `_do`, `_end`, `_local`, although Stata accepts them as variable names (Compustat has `do`, discontinued operations). Since 0.1.4 `pmerge` restores the original names after reading the result back, together with their labels and formats.
+
+After updating, run `discard` (or restart Stata) in any session that has already used `pmerge`, so the new ado file is loaded.
 
 ## Duplicate column names
 

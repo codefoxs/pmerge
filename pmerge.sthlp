@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.1.3 30Jul2026}{...}
+{* *! version 0.1.4 11Dec2026}{...}
 {vieweralsosee "[R] merge" "help merge"}{...}
 {vieweralsosee "[R] joinby" "help joinby"}{...}
 {vieweralsosee "[R] pq" "help pq"}{...}
@@ -28,7 +28,7 @@
 {synopthdr}
 {synoptline}
 {syntab: Main (at least one required)}
-{synopt: {opt keepu:sing(varlist)}}Variables to keep from the using file. Use {bf:*} for all variables, {bf:a.*} for all master variables, {bf:b.*} for all using variables, or specify individual variables like {bf:b.var1 b.var2}. Variables without a prefix are assumed from the using table (b.){p_end}
+{synopt: {opt keepu:sing(varlist)}}Variables to keep from the using file; all master variables are kept unless an {bf:a.} column is named. Use {bf:*} for all variables, {bf:a.*} for all master variables, {bf:b.*} for all using variables, or specify individual variables like {bf:b.var1 b.var2}. Variables without a prefix are assumed from the using table (b.){p_end}
 
 {synopt: {opt keepc:ase(case_spec)}}Generate CASE WHEN columns for key variables. Format: {bf:a.col b.col alias}, separated by {bf:|} for multiple columns. Keeps the non-null value from either table, useful for FULL JOIN key columns{p_end}
 
@@ -61,6 +61,8 @@
 
 {pstd}When two tables share column names, master columns keep their original names and using-side duplicates are automatically renamed with a {bf:_1} suffix.{p_end}
 
+{pstd}Variable names that are Stata or Mata keywords, such as {bf:do}, {bf:end} or {bf:local}, come back under their own names. The Parquet reader renames them to {bf:_do}, {bf:_end}, {bf:_local}; since 0.1.4 {cmd:pmerge} restores the original names, labels and formats.{p_end}
+
 {pstd}Variable names are case sensitive, as in Stata: {bf:lev} and {bf:LEV} are two different variables, both are kept, and neither is treated as a duplicate of the other. Column references are matched exactly first; a differently-cased spelling still resolves when it is unambiguous, but is rejected with an error when both spellings exist.{p_end}
 
 {marker options}{...}
@@ -70,7 +72,9 @@
 
 {phang}{opt keepusing(varlist)} specifies which variables to retain in the merged result. At least one of {opt keepusing()} or {opt keepcase()} must be specified.{p_end}
 
-{pmore}Use {bf:*} to keep all variables from both tables. Use {bf:a.*} or {bf:b.*} to keep all variables from master or using respectively. Specify individual variables with or without table prefix: {bf:b.ww} or simply {bf:ww} (defaults to using table).{p_end}
+{pmore}As with {help merge}, every master variable is kept when {opt keepusing()} names no {bf:a.} column: {bf:keepusing(x1 x2)} and {bf:keepusing(b.x1 b.x2)} both return the master data plus {bf:x1} and {bf:x2}. Naming any {bf:a.} column, or {bf:a.*}, switches to an explicit column list, so {bf:keepusing(a.id b.x1)} returns {bf:id} and {bf:x1} only. Versions before 0.1.4 always used the explicit list and dropped the master variables unless {bf:a.*} was written.{p_end}
+
+{pmore}Use {bf:*} to keep all variables from both tables. Use {bf:a.*} or {bf:b.*} to keep all variables from master or using respectively. Specify individual variables with or without table prefix: {bf:b.ww} or simply {bf:ww} (defaults to using table; a name found only in the master is taken from the master).{p_end}
 
 {phang}{opt keepcase(case_spec)} generates CASE WHEN expressions for specified columns. Each group has the format {bf:a.col b.col alias} (or {bf:a.col b.col} where alias defaults to the master column name). Multiple groups are separated by {bf:|}.{p_end}
 

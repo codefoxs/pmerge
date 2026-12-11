@@ -17,7 +17,7 @@ _STR = re.compile(r"('(?:[^']|'')*')")
 
 
 def build(con):
-    """解析 Stata 传进来的选项，返回 (SQL, 需要在 ado 端改回的列名对)"""
+    """解析 Stata 传进来的选项，返回 (SQL, 输出列在 Stata 里应有的名字)"""
     master_pq = Macro.getLocal("master_pq").replace("\\", "/")
     using_pq = Macro.getLocal("using_pq").replace("\\", "/")
     output_pq = Macro.getLocal("output_pq").replace("\\", "/")
@@ -141,7 +141,15 @@ def build(con):
             expand("a")
             expand("b")
         else:
-            for v in keepusing_vars.split():
+            tokens = keepusing_vars.split()
+            # 和原生 merge 一致：keepusing() 没有引用任何 a. 列时，master 全部保留，
+            # keepusing() 只挑 using 端的列。0.1.4 之前这种写法只输出所列的列，
+            # 帮助文件里 keepusing(x1 x2) 之类的例子会把 master 变量全部丢掉。
+            # 写了 a.xxx 或 a.* 的，仍按所列取列，可以借此只保留 master 的一部分。
+            keep_master = not any(t.lower().startswith("a.") for t in tokens)
+            if keep_master:
+                expand("a")
+            for v in tokens:
                 if "." in v:
                     prefix, col = v.split(".", 1)
                     if col == "*":
@@ -150,6 +158,8 @@ def build(con):
                         out_cols.append(ref_text(v))
                 elif find_col("b", v) is not None:
                     out_cols.append(ref("b", v))
+                elif keep_master and find_col("a", v) is not None:
+                    continue  # 已随 a.* 保留
                 else:
                     out_cols.append(ref("a", v))
 
@@ -186,17 +196,15 @@ def build(con):
         final_cols.append((expr, name))
 
     # ── 仅大小写不同的输出列 DuckDB 一样会改名，                          ──
-    # ── 只能先用占位名写出，由 ado 端在 pq use 之后 rename 回真实变量名   ──
+    # ── 只能先用占位名写出，由 ado 端在 pq use 之后按位置改回真实变量名   ──
     name_cnt = Counter(n.lower() for _, n in final_cols)
     seen_lower = set()
-    select_parts, ren_from, ren_to = [], [], []
+    select_parts = []
     for i, (expr, name) in enumerate(final_cols):
         low = name.lower()
         if name_cnt[low] > 1 and low in seen_lower:
             holder = "__pm_o{}".format(i)
             select_parts.append("{} AS {}".format(expr, q(holder)))
-            ren_from.append(holder)
-            ren_to.append(name)
         else:
             select_parts.append("{} AS {}".format(expr, q(name)))
         seen_lower.add(low)
@@ -229,22 +237,24 @@ def build(con):
           ON {rewrite(sql_on)}{where_sql}
     ) TO '{output_pq}' (FORMAT 'parquet')
 """
-    return sql, ren_from, ren_to
+    # 输出列在 Stata 里应有的名字，按 SELECT 顺序。pq use 读回时会把 do、end、
+    # local 等 Stata/Mata 关键字改成 _do、_end、_local（Stata 本身允许这些变量名），
+    # ado 端据此按位置把名字改回来。
+    out_names = [name for _, name in final_cols]
+    return sql, out_names
 
 
 con = duckdb.connect()
 Macro.setLocal("pm_error", "")
-Macro.setLocal("pm_ren_from", "")
-Macro.setLocal("pm_ren_to", "")
+Macro.setLocal("pm_out_names", "")
 
 try:
-    sql, ren_from, ren_to = build(con)
+    sql, out_names = build(con)
 except PmergeError as err:
     # 交给 ado 端用 Stata 的方式报错，而不是甩一段 Python traceback
     Macro.setLocal("pm_error", str(err))
 else:
-    Macro.setLocal("pm_ren_from", " ".join(ren_from))
-    Macro.setLocal("pm_ren_to", " ".join(ren_to))
+    Macro.setLocal("pm_out_names", " ".join(out_names))
     print(sql)
     con.execute(sql)
 

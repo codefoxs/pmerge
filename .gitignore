@@ -9,3 +9,5 @@ demo/case_*.dta
 *.log
 __pycache__/
 *.pyc
+
+demo/ku_*.dta

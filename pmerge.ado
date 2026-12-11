@@ -1,4 +1,4 @@
-*! Version 0.1.3 SQL-style merge for Stata, powered by DuckDB.
+*! Version 0.1.4 SQL-style merge for Stata, powered by DuckDB.
 
 cap program drop _pmerge_dump_meta
 program define _pmerge_dump_meta
@@ -334,15 +334,42 @@ program define pmerge
 
     pq use "`output_pq'", clear
 
-    * DuckDB 标识符不区分大小写，仅大小写不同的输出列（如 lev/LEV）
-    * 只能先以占位名写出，读回来后再改回真实变量名
-    if "`pm_ren_from'" != "" {
-        local _n : word count `pm_ren_from'
-        forvalues i = 1/`_n' {
-            local _f : word `i' of `pm_ren_from'
-            local _t : word `i' of `pm_ren_to'
-            rename `_f' `_t'
+    * 读回的列名与应有的名字按位置对齐后改回来。两种情况会不一致：
+    *   - DuckDB 标识符不区分大小写，仅大小写不同的输出列（如 lev/LEV）
+    *     只能先以占位名 __pm_oN 写出；
+    *   - pq use 会把 do、end、local 等关键字改成 _do、_end、_local，
+    *     而 Stata 本身允许这些变量名。
+    * 先把不一致的列改成临时名，再改成目标名，避免中途和尚未改回的列重名。
+    qui ds
+    local _have `r(varlist)'
+    local _n_have : word count `_have'
+    local _n_want : word count `pm_out_names'
+    if `_n_have' != `_n_want' {
+        di as err "pmerge: expected `_n_want' columns but read back `_n_have'"
+        exit 459
+    }
+    local _from ""
+    local _to ""
+    forvalues i = 1/`_n_have' {
+        local _h : word `i' of `_have'
+        local _w : word `i' of `pm_out_names'
+        if "`_h'" != "`_w'" {
+            cap confirm name `_w'
+            if _rc {
+                di as txt "note: column `_w' kept as `_h' (not a valid Stata name)"
+                continue
+            }
+            tempvar _tmp
+            rename `_h' `_tmp'
+            local _from "`_from' `_tmp'"
+            local _to "`_to' `_w'"
         }
+    }
+    local _n : word count `_from'
+    forvalues i = 1/`_n' {
+        local _f : word `i' of `_from'
+        local _t : word `i' of `_to'
+        rename `_f' `_t'
     }
 
     * 还原 dta→parquet 过程中丢失的标签
