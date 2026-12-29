@@ -424,6 +424,94 @@ order id year w s ord year_1 v
 cf _all using p
 di as res "PASS 15: 与 merge、joinby 逐值一致，主表顺序不变"
 
+* ---------------------------------------------------------------- 16 日期键
+clear
+qui set obs 24
+gen m = tm(2019m12) + _n
+gen y = 2000 + _n
+gen d = td(01jan2020) + _n
+gen v = _n
+gen mi = m
+gen yi = y
+gen di = d
+format m %tm
+format y %ty
+format d %td
+save dk, replace
+pq save using "dk.parquet", replace
+drop v
+save dm, replace
+foreach f in dta parquet {
+    foreach x in m y d {
+        foreach p in "`x' `x'" "`x' `x'i" "`x'i `x'" {
+            * 从 pq 写的 parquet 看不出 DATE 原来是日还是月，三种搭配都要对上
+            gettoken l r : p
+            local r = strtrim("`r'")
+            use dm, clear
+            pmerge "a.`l'=b.`r'" using "dk.`f'", keepusing(v) nogen join(LEFT)
+            assert v == _n
+            assert "`: format m'" == "%tm" & "`: format y'" == "%ty" & "`: format d'" == "%td"
+            use dm, clear
+            pmerge "a.`l'=b.`r'+1" using "dk.`f'", keepusing(v) nogen join(LEFT)
+            assert v == _n - 1 if _n > 1
+            assert mi(v) in 1
+        }
+    }
+}
+use dm, clear
+pmerge "a.y=b.y AND a.y>=2010" using "dk.dta", keepusing(v b.m) nogen join(LEFT)
+assert v == _n if y >= 2010
+assert mi(v) if y < 2010
+assert "`: format m_1'" == "%tm"
+use dm, clear
+pmerge "a.d=b.d AND a.d>=DATE '2020-01-10' AND year(a.d)=2020" using "dk.dta", keepusing(v) nogen join(LEFT)
+assert v == _n if d >= td(10jan2020)
+assert mi(v) if d < td(10jan2020)
+di as res "PASS 16: 日期键：带格式与不带格式、滞后一期"
+
+* ---------------------------------------------------------------- 17 排序标记
+clear
+input str2 id v
+"a" 1
+"c" 3
+end
+save su, replace
+clear
+input str2 id x
+"b" 1
+"d" 2
+end
+sort id
+pmerge "a.id=b.id" using "su.dta", keepusing(v) nogen join(FULL)
+assert _N == 4 & "`: sortedby'" == ""
+cap by id: gen n = _n
+assert _rc == 5
+di as res "PASS 17: 追加 using 独有行后清除已排序标记"
+
+* ---------------------------------------------------------------- 18 值标签
+use m, clear
+label define _m_lbl 1 "mine"
+gen g = 1
+label values g _m_lbl
+pmerge "a.id=b.id" using "u.dta", keepusing(z) join(LEFT)
+assert "`: label (g) 1'" == "mine"
+assert "`: label (_merge) 3'" == "matched"
+di as res "PASS 18: 不覆盖用户的 _m_lbl"
+
+* ---------------------------------------------------------------- 19 嵌套类型
+clear
+qui set obs 3
+gen double id = _n
+python:
+import duckdb
+duckdb.sql("COPY (SELECT i::DOUBLE AS id, [i] AS l, i * 2 AS y, (i + 0.25)::DECIMAL(9,2) AS dec FROM range(1, 4) t(i)) TO 'nest.parquet'")
+end
+cap noi pmerge "a.id=b.id" using "nest.parquet", keepusing(*) nogen join(LEFT)
+assert _rc == 109 & c(k) == 1
+pmerge "a.id=b.id" using "nest.parquet", keepusing(y dec) nogen join(LEFT)
+assert y == 2 * _n & dec == _n + 0.25
+di as res "PASS 19: Stata 存不下的列报错，不静默变缺失"
+
 cd `"`back'"'
 local fl : dir "`d'" files "*"
 foreach f of local fl {

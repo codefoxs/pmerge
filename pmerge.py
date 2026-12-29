@@ -30,10 +30,18 @@ _STR = re.compile(r"('(?:[^']|'')*')")
 _WORD = re.compile(r"[^\W\d]\w*")
 _CMP = re.compile(_REF_PAT + r"\s*(?:=|==|<>|!=|<=|>=|<|>)\s*" + _REF_PAT)
 
+_NUM = re.compile(r"(U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?|FLOAT|DOUBLE|DECIMAL.*)$")
+
 _RESERVED = set(
     "_all _b byte _coef _cons double float if in int long _n _N _pi _pred _rc "
     "_skip str strL using with".split()
 )
+
+# 读进 Stata 会变成全缺失的 parquet 类型
+_UNSUPPORTED = {"STRUCT", "MAP", "UNION", "BLOB", "BIT", "INTERVAL"}
+# 能存但 pq 读不对的类型（DECIMAL 会静默变成全缺失），由 DuckDB 先转换
+_CAST = {"DECIMAL": "DOUBLE", "HUGEINT": "DOUBLE", "UHUGEINT": "DOUBLE",
+         "UBIGINT": "DOUBLE", "UUID": "VARCHAR", "ENUM": "VARCHAR"}
 
 SIDE_NAME = {"a": "master", "b": "using"}
 
@@ -103,6 +111,26 @@ class Plan:
         self.parse_keepusing(get("keepusing_vars"))
         self.name_outputs()
         self.collect_refs()
+        self.check_direct(con)
+
+    def check_direct(self, con):
+        """直接读 parquet 时看一眼列类型：Stata 存不下的先报错；含日期键时主表也保留日期"""
+        self.period = 1  # 主表 %tm、%ty 等按数值导出
+        if not self.direct:
+            return
+        types = [r[1] for r in con.execute(
+            "DESCRIBE SELECT * FROM read_parquet(?)", [get("using_pq")]
+        ).fetchall()]
+        for i in self.using_sources():
+            t = types[i]
+            if t.endswith("]") or t.split("(")[0] in _UNSUPPORTED:
+                raise PmergeError(
+                    "b.{} has type {}, which Stata cannot hold; leave it out of keepusing()"
+                    .format(self.cols["b"][i], t.split("(")[0]), 109
+                )
+        # pq 写的 parquet 把 %tm 等也存成 DATE，此时主表同样按 DATE 导出才对得上
+        if any(types[i] == "DATE" for i in self.refs["b"]):
+            self.period = 0
 
     def parse_join(self, text):
         join = " ".join(w for w in text.upper().split() if w != "OUTER")
@@ -333,6 +361,7 @@ class Plan:
         out = [("k", str(k + 1), self.names[("k", k)]) for k in range(len(self.groups))]
         for s, i, _ in self.items:
             out.append((s, a[i] if s == "a" else handle(i), self.names[(s, i)]))
+        put("pm_period", str(self.period))
         put("pm_nk", str(len(self.groups)))
         put("pm_o_kind", " ".join(o[0] for o in out))
         put("pm_o_src", " ".join(o[1] for o in out))
@@ -384,19 +413,38 @@ class Plan:
             i = self.need(s, ref_name(m.group(2), m.group(3)))
             return "{}.{}".format(s, q(handles[s][i]))
 
+        def days(m):
+            """日期列直接与数值列比较：日期换成 Stata 的天数，与原生 merge 一致"""
+            g = m.groups()
+            pair = [(s.lower(), self.need(s.lower(), ref_name(qd, pl)))
+                    for s, qd, pl in (g[:3], g[3:])]
+            t = [types[s][i] for s, i in pair]
+            if not (t.count("DATE") == 1 and any(_NUM.match(x) for x in t)):
+                return m.group(0)
+            k = t.index("DATE")
+            whole, off = m.group(0), m.start()
+            lo, hi = (m.start(1), m.end(3) if g[2] else m.end(2) + 1) if k == 0 \
+                else (m.start(4), m.end())
+            return "{}({} - DATE '1960-01-01'){}".format(
+                whole[:lo - off], whole[lo - off:hi - off], whole[hi - off:]
+            )
+
         def rewrite(expr):
             return "".join(
-                seg if is_str else _REF.sub(sub, seg) for seg, is_str in split_sql(expr)
+                seg if is_str else _REF.sub(sub, _CMP.sub(days, seg))
+                for seg, is_str in split_sql(expr)
             )
 
         self.check_types(types)
 
         select = ["a.__pm_row::DOUBLE AS ra", "b.__pm_row::DOUBLE AS rb"]
         if self.direct:
-            select += [
-                "b.{} AS c{}".format(q(handles["b"][i]), k)
-                for k, i in enumerate(self.using_sources(), 1)
-            ]
+            for k, i in enumerate(self.using_sources(), 1):
+                col = "b." + q(handles["b"][i])
+                to = _CAST.get(types["b"][i].split("(")[0])
+                select.append("{} AS c{}".format(
+                    "CAST({} AS {})".format(col, to) if to else col, k
+                ))
         out = lit(get("output_pq"))
         sql = "SELECT {}\nFROM {}\n{} JOIN {}".format(
             ",\n       ".join(select), source["a"], self.join, source["b"]
@@ -432,7 +480,6 @@ class Plan:
 
     def check_types(self, types):
         """字符串与数值直接比较时 DuckDB 会静默转换，'001' 和 '1' 都等于 1"""
-        num = re.compile(r"(U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?|FLOAT|DOUBLE|DECIMAL.*)$")
         warn = []
         for expr in (self.sql_on, self.where):
             text = "".join("''" if is_str else seg for seg, is_str in split_sql(expr))
@@ -444,7 +491,7 @@ class Plan:
                     i = self.need(s, ref_name(qd, pl))
                     pair.append(("{}.{}".format(s, self.cols[s][i]), types[s][i]))
                 kinds = {
-                    "s" if t == "VARCHAR" else "n" if num.match(t) else "o"
+                    "s" if t == "VARCHAR" else "n" if _NUM.match(t) else "o"
                     for _, t in pair
                 }
                 if kinds == {"s", "n"}:

@@ -117,6 +117,7 @@
 {pstd}1. A numeric missing key is NULL in SQL and never matches, not even another missing value. Empty strings do match each other.{p_end}
 {pstd}2. A comparison such as {bf:b.x > 5} is not true when {bf:b.x} is missing.{p_end}
 {pstd}3. Comparing a string with a number converts the string, so "001" and "1" both match 1. A warning is displayed.{p_end}
+{pstd}4. {bf:%td} variables are SQL dates in conditions: {bf:a.d>=b.d-30} and {bf:year(a.d)} work; compare with a constant as {bf:a.d >= DATE '2020-01-31'}. {bf:%tm}, {bf:%tq}, {bf:%ty} and similar are plain Stata numbers.{p_end}
 
 {marker results}{...}
 {title:Stored results}

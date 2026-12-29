@@ -289,6 +289,7 @@ Use `nogenerate` to suppress, or `generate(varname)` to customize the variable n
 + A numeric missing key is NULL in SQL and never matches, not even another missing; `merge` matches `.` with `.`. Empty strings do match each other.
 + In SQL conditions `b.x > 5` is not true when `b.x` is missing.
 + Comparing a string with a number converts the string, so `"001"` and `"1"` both match 1. `pmerge` displays a warning; use `CAST()` to be explicit.
++ `%td` variables are SQL dates in conditions: `a.d>=b.d-30` and `year(a.d)` work; compare with a constant as `a.d >= DATE '2020-01-31'`. `%tm`, `%tq`, `%ty` and similar are plain Stata numbers.
 + In a `.csv` file, codes such as `001` may be read as numbers.
 
 ## Changes since 0.1.4
@@ -329,7 +330,9 @@ Column references are matched exactly first. A differently-cased spelling still 
 pmerge: a.Lev is ambiguous: master data has lev and LEV -- spell it exactly
 ```
 
-## Tests
+## Demo and tests
+
+`demo/full_demo.do` creates its own data and runs every feature. Set the path at the top, then run it.
 
 ```stata
 do "tests/test_pmerge.do" "path/to/pmerge"

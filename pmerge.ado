@@ -105,18 +105,9 @@ program define pmerge, rclass
             frame create `fu'
             frame `fu': qui use `pm_b_load' using `"`using'"', clear
         }
-        frame `fu' {
-            tempvar row
-            qui gen double `row' = _n
-            qui pq save `pm_b_refs' `row' using "`using_pq'", replace
-        }
+        frame `fu': _pmerge_export "`using_pq'" 1 `pm_b_refs'
     }
-    tempvar row
-    qui gen double `row' = _n
-    cap noi qui pq save `pm_a_refs' `row' using "`master_pq'", replace
-    local rc = _rc
-    drop `row'
-    if `rc' exit `rc'
+    _pmerge_export "`master_pq'" `pm_period' `pm_a_refs'
 
     * ---- 连接 ----
     python script `"`py'"', args(run)
@@ -187,8 +178,18 @@ program define pmerge, rclass
         mata: _pmerge_finish("`generate'")
     }
     if "`generate'" != "" {
-        label define _m_lbl 1 "master only" 2 "using only" 3 "matched", replace
-        label values `generate' _m_lbl
+        * 用户自己的标签可能也叫 _m_lbl，内容不同时换名，不覆盖
+        local lb _m_lbl
+        local k 0
+        while 1 {
+            cap label list `lb'
+            if _rc continue, break
+            if `"`: label `lb' 1'"' == "master only" & `"`: label `lb' 2'"' == "using only" ///
+                & `"`: label `lb' 3'"' == "matched" continue, break
+            local lb _m_lbl_`++k'
+        }
+        label define `lb' 1 "master only" 2 "using only" 3 "matched", replace
+        label values `generate' `lb'
     }
 
     * ---- 报告 ----
@@ -221,6 +222,37 @@ program define pmerge, rclass
     return scalar N_master_only = `pm_n1'
     return scalar N_master = `N0'
     return scalar N = `pm_n'
+end
+
+
+* 把条件列和行号写成 parquet。%tm、%tq、%ty 等不是日历日期，pq 却会当成日期写出，
+* 与没有格式的数值就无法比较；strip 为 1 时临时去掉这些格式，按 Stata 数值写出。
+cap program drop _pmerge_export
+program define _pmerge_export
+    gettoken file 0 : 0
+    gettoken strip vars : 0
+    tempvar row
+    qui gen double `row' = _n
+    nobreak {
+        if `strip' {
+            foreach v of local vars {
+                local f : format `v'
+                if ustrregexm("`f'", "^%-?t[^cCd]") {
+                    local period `period' `v'
+                    local fmts `fmts' `f'
+                    format `v' %18.0g
+                }
+            }
+        }
+        cap noi break qui pq save `vars' `row' using "`file'", replace
+        local rc = _rc
+        foreach v of local period {
+            gettoken f fmts : fmts
+            format `v' `f'
+        }
+        drop `row'
+    }
+    if `rc' exit `rc'
 end
 
 
@@ -323,7 +355,14 @@ void _pmerge_assemble(string scalar fp, string scalar fsrc, real scalar direct,
         }
         st_dropvar((cnt, row))
     }
-    if (M > m) st_addobs(M - m)
+    if (M > m) {
+        st_addobs(M - m)
+        // 新行的键是空的，原来的"已排序"标记不再成立；按行号重排一次以清除标记
+        row = st_tempname()
+        st_store(., st_addvar("double", row), (1::M))
+        stata("sort " + row)
+        st_dropvar(row)
+    }
 
     src = tokens(st_local("pm_b_src"))
     tmp = tokens(st_local("b_tmp"))
