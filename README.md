@@ -69,13 +69,19 @@ At least one of `keepusing()` and `keepcase()` is required. Temporary files live
 
 ## pmerge and SQL side by side
 
-In both columns, `a` is the master (the data in memory) and `b` is the using file.
+In both columns, `a` is the master (the data in memory) and `b` is the using file. Matching colors mark the same part of the query.
 
-<table>
-<tr><th align="left">pmerge</th><th align="left">SQL</th></tr>
-<tr><td colspan="2"><b>Left join</b><br>Keep every master row and add <code>roa</code>.</td></tr>
-<tr>
-<td valign="top">
+<!-- compare:start -->
+
+**Left join.** Keep every master row and add `roa`.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/left_dark.svg">
+  <img src="docs/img/left_light.svg" width="100%" alt="Left join: pmerge code next to the equivalent SQL">
+</picture>
+
+<details>
+<summary>Copy the code</summary>
 
 ```stata
 use firms, clear
@@ -84,9 +90,6 @@ pmerge "a.id=b.id AND a.year=b.year" ///
     keepusing(roa) join(LEFT) nogen
 ```
 
-</td>
-<td valign="top">
-
 ```sql
 SELECT a.*, b.roa
 FROM firms a
@@ -94,11 +97,17 @@ LEFT JOIN roa b
   ON a.id=b.id AND a.year=b.year
 ```
 
-</td>
-</tr>
-<tr><td colspan="2"><b>Range join</b><br>Find the link that was valid on each date.</td></tr>
-<tr>
-<td valign="top">
+</details>
+
+**Range join.** Find the link that was valid on each date.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/range_dark.svg">
+  <img src="docs/img/range_light.svg" width="100%" alt="Range join: pmerge code next to the equivalent SQL">
+</picture>
+
+<details>
+<summary>Copy the code</summary>
 
 ```stata
 use events, clear
@@ -107,22 +116,24 @@ pmerge "a.id=b.id AND a.d BETWEEN b.d1 AND b.d2" ///
     keepusing(permno) join(LEFT) nogen
 ```
 
-</td>
-<td valign="top">
-
 ```sql
 SELECT a.*, b.permno
 FROM events a
 LEFT JOIN links b
-  ON a.id=b.id
-  AND a.d BETWEEN b.d1 AND b.d2
+  ON a.id=b.id AND a.d BETWEEN b.d1 AND b.d2
 ```
 
-</td>
-</tr>
-<tr><td colspan="2"><b>Full join with combined keys</b><br>Keys are filled from whichever side has them.</td></tr>
-<tr>
-<td valign="top">
+</details>
+
+**Full join with combined keys.** Keys are filled from whichever side has them.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/full_dark.svg">
+  <img src="docs/img/full_light.svg" width="100%" alt="Full join with combined keys: pmerge code next to the equivalent SQL">
+</picture>
+
+<details>
+<summary>Copy the code</summary>
 
 ```stata
 use sa, clear
@@ -131,9 +142,6 @@ pmerge "a.id=b.id AND a.year=b.year" ///
     keepcase(a.id b.id id | a.year b.year year) ///
     keepusing(a.sa b.ww) join(FULL) nogen
 ```
-
-</td>
-<td valign="top">
 
 ```sql
 SELECT COALESCE(a.id, b.id) AS id,
@@ -144,11 +152,17 @@ FULL JOIN ww b
   ON a.id=b.id AND a.year=b.year
 ```
 
-</td>
-</tr>
-<tr><td colspan="2"><b>Inner join with a filter</b><br>Matched rows from 2010 onwards.</td></tr>
-<tr>
-<td valign="top">
+</details>
+
+**Inner join with a filter.** Matched rows from 2010 onwards.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/where_dark.svg">
+  <img src="docs/img/where_light.svg" width="100%" alt="Inner join with a filter: pmerge code next to the equivalent SQL">
+</picture>
+
+<details>
+<summary>Copy the code</summary>
 
 ```stata
 use firms, clear
@@ -158,9 +172,6 @@ pmerge "a.id=b.id AND a.year=b.year" ///
     where(a.year >= 2010)
 ```
 
-</td>
-<td valign="top">
-
 ```sql
 SELECT a.*, b.roa
 FROM firms a
@@ -169,11 +180,17 @@ INNER JOIN roa b
 WHERE a.year >= 2010
 ```
 
-</td>
-</tr>
-<tr><td colspan="2"><b>Nearest earlier match</b><br>The latest rating on or before each date.</td></tr>
-<tr>
-<td valign="top">
+</details>
+
+**Nearest earlier match.** The latest rating on or before each date.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/asof_dark.svg">
+  <img src="docs/img/asof_light.svg" width="100%" alt="Nearest earlier match: pmerge code next to the equivalent SQL">
+</picture>
+
+<details>
+<summary>Copy the code</summary>
 
 ```stata
 use events, clear
@@ -182,9 +199,6 @@ pmerge "a.id=b.id AND a.d>=b.rdate" ///
     keepusing(rating) join(ASOF LEFT) nogen
 ```
 
-</td>
-<td valign="top">
-
 ```sql
 SELECT a.*, b.rating
 FROM events a
@@ -192,11 +206,17 @@ ASOF LEFT JOIN ratings b
   ON a.id=b.id AND a.d>=b.rdate
 ```
 
-</td>
-</tr>
-<tr><td colspan="2"><b>Cross join</b><br>Every firm paired with every date.</td></tr>
-<tr>
-<td valign="top">
+</details>
+
+**Cross join.** Every firm paired with every date.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/cross_dark.svg">
+  <img src="docs/img/cross_light.svg" width="100%" alt="Cross join: pmerge code next to the equivalent SQL">
+</picture>
+
+<details>
+<summary>Copy the code</summary>
 
 ```stata
 use ids, clear
@@ -204,30 +224,17 @@ pmerge using "dates.dta", ///
     keepusing(date) join(CROSS) nogen
 ```
 
-</td>
-<td valign="top">
-
 ```sql
 SELECT a.*, b.date
 FROM ids a
 CROSS JOIN dates b
 ```
 
-</td>
-</tr>
-</table>
+</details>
 
-| pmerge                       | SQL                                   |
-| ---------------------------- | ------------------------------------- |
-| data in memory               | `FROM master a`                       |
-| `using "file"` + `join(LEFT)` | `LEFT JOIN file b`                   |
-| `"a.id=b.id"`                | `ON a.id=b.id`                        |
-| `keepusing(x1 x2)`           | `SELECT a.*, b.x1, b.x2`              |
-| `keepusing(a.id b.x1)`       | `SELECT a.id, b.x1`                   |
-| `keepcase(a.id b.id id)`     | `COALESCE(a.id, b.id) AS id`          |
-| `where(a.year >= 2010)`      | `WHERE a.year >= 2010`                |
+<!-- compare:end -->
 
-The SQL column shows the equivalent query. The query `pmerge` actually runs returns row numbers only (see [How it works](#how-it-works)); add `verbose` to display it.
+The SQL shown is the equivalent query. The query `pmerge` actually runs returns row numbers only (see [How it works](#how-it-works)); add `verbose` to display it.
 
 ## More examples
 

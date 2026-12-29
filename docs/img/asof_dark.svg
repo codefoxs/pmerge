@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 819 152" width="819" height="152" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13">
+<clipPath id="r"><rect width="819" height="152" rx="10"/></clipPath>
+<g clip-path="url(#r)"><rect width="819" height="152" fill="#0d1117"/><rect width="819" height="36" fill="#151b23"/></g>
+<rect x=".5" y=".5" width="818" height="151" rx="9.5" fill="none" stroke="#3d444d"/>
+<path d="M0 36H819M436 0V152" stroke="#3d444d"/>
+<g font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600" fill="#f0f6fc"><text x="18" y="23">pmerge</text><text x="454" y="23">SQL</text></g>
+<text x="18.0" y="64" textLength="22.2" fill="#9198a1">use</text>
+<text x="47.6" y="64" textLength="44.4" fill="#b1bac4">events</text>
+<text x="92.0" y="64" textLength="51.8" fill="#9198a1">, clear</text>
+<text x="18.0" y="87" textLength="59.2" fill="#9198a1">pmerge &quot;</text>
+<rect x="74.2" y="73" width="198.4" height="19" rx="4" fill="#79c0ff" fill-opacity="0.16"/>
+<text x="77.2" y="87" textLength="192.4" fill="#79c0ff">a.id=b.id AND a.d&gt;=b.rdate</text>
+<text x="269.6" y="87" textLength="37.0" fill="#9198a1">&quot; ///</text>
+<text x="47.6" y="110" textLength="51.8" fill="#9198a1">using &quot;</text>
+<rect x="96.4" y="96" width="57.8" height="19" rx="4" fill="#56d4dd" fill-opacity="0.16"/>
+<text x="99.4" y="110" textLength="51.8" fill="#56d4dd">ratings</text>
+<text x="151.2" y="110" textLength="74.0" fill="#9198a1">.dta&quot;, ///</text>
+<text x="47.6" y="133" textLength="74.0" fill="#9198a1">keepusing(</text>
+<rect x="118.6" y="119" width="50.4" height="19" rx="4" fill="#7ee787" fill-opacity="0.16"/>
+<text x="121.6" y="133" textLength="44.4" fill="#7ee787">rating</text>
+<text x="166.0" y="133" textLength="51.8" fill="#9198a1">) join(</text>
+<rect x="214.8" y="119" width="72.6" height="19" rx="4" fill="#d2a8ff" fill-opacity="0.16"/>
+<text x="217.8" y="133" textLength="66.6" fill="#d2a8ff" font-weight="600">ASOF LEFT</text>
+<text x="284.4" y="133" textLength="51.8" fill="#9198a1">) nogen</text>
+<text x="453.6" y="64" textLength="81.4" fill="#9198a1">SELECT a.*,</text>
+<rect x="539.4" y="50" width="65.2" height="19" rx="4" fill="#7ee787" fill-opacity="0.16"/>
+<text x="542.4" y="64" textLength="59.2" fill="#7ee787">b.rating</text>
+<text x="453.6" y="87" textLength="29.6" fill="#9198a1">FROM</text>
+<text x="490.6" y="87" textLength="44.4" fill="#b1bac4">events</text>
+<text x="542.4" y="87" textLength="7.4" fill="#9198a1">a</text>
+<rect x="450.6" y="96" width="109.6" height="19" rx="4" fill="#d2a8ff" fill-opacity="0.16"/>
+<text x="453.6" y="110" textLength="103.6" fill="#d2a8ff" font-weight="600">ASOF LEFT JOIN</text>
+<rect x="561.6" y="96" width="57.8" height="19" rx="4" fill="#56d4dd" fill-opacity="0.16"/>
+<text x="564.6" y="110" textLength="51.8" fill="#56d4dd">ratings</text>
+<text x="623.8" y="110" textLength="7.4" fill="#9198a1">b</text>
+<text x="468.4" y="133" textLength="14.8" fill="#9198a1">ON</text>
+<rect x="487.6" y="119" width="198.4" height="19" rx="4" fill="#79c0ff" fill-opacity="0.16"/>
+<text x="490.6" y="133" textLength="192.4" fill="#79c0ff">a.id=b.id AND a.d&gt;=b.rdate</text>
+</svg>

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 819 129" width="819" height="129" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13">
+<clipPath id="r"><rect width="819" height="129" rx="10"/></clipPath>
+<g clip-path="url(#r)"><rect width="819" height="129" fill="#0d1117"/><rect width="819" height="36" fill="#151b23"/></g>
+<rect x=".5" y=".5" width="818" height="128" rx="9.5" fill="none" stroke="#3d444d"/>
+<path d="M0 36H819M436 0V129" stroke="#3d444d"/>
+<g font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600" fill="#f0f6fc"><text x="18" y="23">pmerge</text><text x="454" y="23">SQL</text></g>
+<text x="18.0" y="64" textLength="22.2" fill="#9198a1">use</text>
+<text x="47.6" y="64" textLength="22.2" fill="#b1bac4">ids</text>
+<text x="69.8" y="64" textLength="51.8" fill="#9198a1">, clear</text>
+<text x="18.0" y="87" textLength="103.6" fill="#9198a1">pmerge using &quot;</text>
+<rect x="118.6" y="73" width="43.0" height="19" rx="4" fill="#56d4dd" fill-opacity="0.16"/>
+<text x="121.6" y="87" textLength="37.0" fill="#56d4dd">dates</text>
+<text x="158.6" y="87" textLength="74.0" fill="#9198a1">.dta&quot;, ///</text>
+<text x="47.6" y="110" textLength="74.0" fill="#9198a1">keepusing(</text>
+<rect x="118.6" y="96" width="35.6" height="19" rx="4" fill="#7ee787" fill-opacity="0.16"/>
+<text x="121.6" y="110" textLength="29.6" fill="#7ee787">date</text>
+<text x="151.2" y="110" textLength="51.8" fill="#9198a1">) join(</text>
+<rect x="200.0" y="96" width="43.0" height="19" rx="4" fill="#d2a8ff" fill-opacity="0.16"/>
+<text x="203.0" y="110" textLength="37.0" fill="#d2a8ff" font-weight="600">CROSS</text>
+<text x="240.0" y="110" textLength="51.8" fill="#9198a1">) nogen</text>
+<text x="453.6" y="64" textLength="81.4" fill="#9198a1">SELECT a.*,</text>
+<rect x="539.4" y="50" width="50.4" height="19" rx="4" fill="#7ee787" fill-opacity="0.16"/>
+<text x="542.4" y="64" textLength="44.4" fill="#7ee787">b.date</text>
+<text x="453.6" y="87" textLength="29.6" fill="#9198a1">FROM</text>
+<text x="490.6" y="87" textLength="22.2" fill="#b1bac4">ids</text>
+<text x="520.2" y="87" textLength="7.4" fill="#9198a1">a</text>
+<rect x="450.6" y="96" width="80.0" height="19" rx="4" fill="#d2a8ff" fill-opacity="0.16"/>
+<text x="453.6" y="110" textLength="74.0" fill="#d2a8ff" font-weight="600">CROSS JOIN</text>
+<rect x="532.0" y="96" width="43.0" height="19" rx="4" fill="#56d4dd" fill-opacity="0.16"/>
+<text x="535.0" y="110" textLength="37.0" fill="#56d4dd">dates</text>
+<text x="579.4" y="110" textLength="7.4" fill="#9198a1">b</text>
+</svg>
