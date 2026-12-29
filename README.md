@@ -46,6 +46,21 @@ Make sure `pq` is installed in Stata:
 ssc install pq, replace
 ```
 
+### Which `pq` version to use
+
+**Use `pq` 4.0.2 for now, not 4.0.6** (the latest GitHub release as of December 2026). SSC had 4.0.2 at that time. `which pq` shows your version. If you have 4.0.6, install 4.0.2 from SSC with the command above or from its [release page](https://github.com/jrothbaum/stata_parquet_io/releases/tag/v4.0.2), then restart Stata.
+
+`pq` 4.0.6 cannot read SAS and SPSS files of about 100 MB or more ([#59](https://github.com/jrothbaum/stata_parquet_io/issues/59), fix proposed in [#64](https://github.com/jrothbaum/stata_parquet_io/pull/64)). With such files, `pmerge` falls back to Stata's `import`: the merge still runs but is slower, and some SAS dates may come in as plain numbers without a date format.
+
+These problems are in both versions and are also reported to the `pq` author. `pmerge` works around them, but they matter if you call `pq` directly:
+
+| Problem in `pq` | Status |
+|:--|:--|
+| On Windows, `clear all` after using `pq` can crash or freeze Stata | [#60](https://github.com/jrothbaum/stata_parquet_io/issues/60), fix proposed in [#65](https://github.com/jrothbaum/stata_parquet_io/pull/65) |
+| `pq use_sas` can return rows in a different order, even with `preserve_order` | [#61](https://github.com/jrothbaum/stata_parquet_io/issues/61), fix proposed in [#66](https://github.com/jrothbaum/stata_parquet_io/pull/66) |
+| `DECIMAL`, list and struct columns in parquet files load as all missing | [#62](https://github.com/jrothbaum/stata_parquet_io/issues/62) (`pmerge` converts `DECIMAL` and stops with an error for list and struct columns) |
+| SPSS value labels replace the numbers, SAS/SPSS variable labels are lost, and `%tm`, `%tq`, `%ty` variables are saved as daily dates | [#63](https://github.com/jrothbaum/stata_parquet_io/issues/63) |
+
 ## Syntax
 
 ```stata
