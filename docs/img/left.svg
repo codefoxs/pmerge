@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 819 152" width="819" height="152" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13">
+<style>.bg{fill:#ffffff}.head{fill:#f6f8fa}.text{fill:#59636e}.title{fill:#1f2328}.m{fill:#59636e}.u{fill:#0a7075}.o{fill:#0969da}.k{fill:#1a7f37}.j{fill:#8250df}.c{fill:#a04100}.w{fill:#bf3989}.line{stroke:#d1d9e0}rect.tint{fill-opacity:0.09}@media (prefers-color-scheme:dark){.bg{fill:#0d1117}.head{fill:#151b23}.text{fill:#9198a1}.title{fill:#f0f6fc}.m{fill:#b1bac4}.u{fill:#56d4dd}.o{fill:#79c0ff}.k{fill:#7ee787}.j{fill:#d2a8ff}.c{fill:#ffa657}.w{fill:#ff9bce}.line{stroke:#3d444d}rect.tint{fill-opacity:0.16}}</style>
+<clipPath id="r"><rect width="819" height="152" rx="10"/></clipPath>
+<g clip-path="url(#r)"><rect width="819" height="152" class="bg"/><rect width="819" height="36" class="head"/></g>
+<rect x=".5" y=".5" width="818" height="151" rx="9.5" fill="none" class="line"/>
+<path d="M0 36H819M436 0V152" class="line"/>
+<g font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600" class="title"><text x="18" y="23">pmerge</text><text x="454" y="23">SQL</text></g>
+<text x="18.0" y="64" textLength="22.2" class="text">use</text>
+<text x="47.6" y="64" textLength="37.0" class="m">firms</text>
+<text x="84.6" y="64" textLength="51.8" class="text">, clear</text>
+<text x="18.0" y="87" textLength="59.2" class="text">pmerge &quot;</text>
+<rect x="74.2" y="73" width="205.8" height="19" rx="4" class="o tint"/>
+<text x="77.2" y="87" textLength="199.8" class="o">a.id=b.id AND a.year=b.year</text>
+<text x="277.0" y="87" textLength="37.0" class="text">&quot; ///</text>
+<text x="47.6" y="110" textLength="51.8" class="text">using &quot;</text>
+<rect x="96.4" y="96" width="28.2" height="19" rx="4" class="u tint"/>
+<text x="99.4" y="110" textLength="22.2" class="u">roa</text>
+<text x="121.6" y="110" textLength="74.0" class="text">.dta&quot;, ///</text>
+<text x="47.6" y="133" textLength="74.0" class="text">keepusing(</text>
+<rect x="118.6" y="119" width="28.2" height="19" rx="4" class="k tint"/>
+<text x="121.6" y="133" textLength="22.2" class="k">roa</text>
+<text x="143.8" y="133" textLength="51.8" class="text">) join(</text>
+<rect x="192.6" y="119" width="35.6" height="19" rx="4" class="j tint"/>
+<text x="195.6" y="133" textLength="29.6" class="j" font-weight="600">LEFT</text>
+<text x="225.2" y="133" textLength="51.8" class="text">) nogen</text>
+<text x="453.6" y="64" textLength="81.4" class="text">SELECT a.*,</text>
+<rect x="539.4" y="50" width="43.0" height="19" rx="4" class="k tint"/>
+<text x="542.4" y="64" textLength="37.0" class="k">b.roa</text>
+<text x="453.6" y="87" textLength="29.6" class="text">FROM</text>
+<text x="490.6" y="87" textLength="37.0" class="m">firms</text>
+<text x="535.0" y="87" textLength="7.4" class="text">a</text>
+<rect x="450.6" y="96" width="72.6" height="19" rx="4" class="j tint"/>
+<text x="453.6" y="110" textLength="66.6" class="j" font-weight="600">LEFT JOIN</text>
+<rect x="524.6" y="96" width="28.2" height="19" rx="4" class="u tint"/>
+<text x="527.6" y="110" textLength="22.2" class="u">roa</text>
+<text x="557.2" y="110" textLength="7.4" class="text">b</text>
+<text x="468.4" y="133" textLength="14.8" class="text">ON</text>
+<rect x="487.6" y="119" width="205.8" height="19" rx="4" class="o tint"/>
+<text x="490.6" y="133" textLength="199.8" class="o">a.id=b.id AND a.year=b.year</text>
+</svg>

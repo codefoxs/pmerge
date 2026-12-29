@@ -75,10 +75,7 @@ In both columns, `a` is the master (the data in memory) and `b` is the using fil
 
 **Left join.** Keep every master row and add `roa`.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/left_dark.svg">
-  <img src="docs/img/left_light.svg" width="100%" alt="Left join: pmerge code next to the equivalent SQL">
-</picture>
+<img src="docs/img/left.svg" width="100%" alt="Left join: pmerge code next to the equivalent SQL">
 
 <details>
 <summary>Copy the code</summary>
@@ -101,10 +98,7 @@ LEFT JOIN roa b
 
 **Range join.** Find the link that was valid on each date.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/range_dark.svg">
-  <img src="docs/img/range_light.svg" width="100%" alt="Range join: pmerge code next to the equivalent SQL">
-</picture>
+<img src="docs/img/range.svg" width="100%" alt="Range join: pmerge code next to the equivalent SQL">
 
 <details>
 <summary>Copy the code</summary>
@@ -127,10 +121,7 @@ LEFT JOIN links b
 
 **Full join with combined keys.** Keys are filled from whichever side has them.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/full_dark.svg">
-  <img src="docs/img/full_light.svg" width="100%" alt="Full join with combined keys: pmerge code next to the equivalent SQL">
-</picture>
+<img src="docs/img/full.svg" width="100%" alt="Full join with combined keys: pmerge code next to the equivalent SQL">
 
 <details>
 <summary>Copy the code</summary>
@@ -156,10 +147,7 @@ FULL JOIN ww b
 
 **Inner join with a filter.** Matched rows from 2010 onwards.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/where_dark.svg">
-  <img src="docs/img/where_light.svg" width="100%" alt="Inner join with a filter: pmerge code next to the equivalent SQL">
-</picture>
+<img src="docs/img/where.svg" width="100%" alt="Inner join with a filter: pmerge code next to the equivalent SQL">
 
 <details>
 <summary>Copy the code</summary>
@@ -184,10 +172,7 @@ WHERE a.year >= 2010
 
 **Nearest earlier match.** The latest rating on or before each date.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/asof_dark.svg">
-  <img src="docs/img/asof_light.svg" width="100%" alt="Nearest earlier match: pmerge code next to the equivalent SQL">
-</picture>
+<img src="docs/img/asof.svg" width="100%" alt="Nearest earlier match: pmerge code next to the equivalent SQL">
 
 <details>
 <summary>Copy the code</summary>
@@ -210,10 +195,7 @@ ASOF LEFT JOIN ratings b
 
 **Cross join.** Every firm paired with every date.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/cross_dark.svg">
-  <img src="docs/img/cross_light.svg" width="100%" alt="Cross join: pmerge code next to the equivalent SQL">
-</picture>
+<img src="docs/img/cross.svg" width="100%" alt="Cross join: pmerge code next to the equivalent SQL">
 
 <details>
 <summary>Copy the code</summary>
@@ -233,6 +215,16 @@ CROSS JOIN dates b
 </details>
 
 <!-- compare:end -->
+
+| pmerge                       | SQL                                   |
+| ---------------------------- | ------------------------------------- |
+| data in memory               | `FROM master a`                       |
+| `using "file"` + `join(LEFT)` | `LEFT JOIN file b`                   |
+| `"a.id=b.id"`                | `ON a.id=b.id`                        |
+| `keepusing(x1 x2)`           | `SELECT a.*, b.x1, b.x2`              |
+| `keepusing(a.id b.x1)`       | `SELECT a.id, b.x1`                   |
+| `keepcase(a.id b.id id)`     | `COALESCE(a.id, b.id) AS id`          |
+| `where(a.year >= 2010)`      | `WHERE a.year >= 2010`                |
 
 The SQL shown is the equivalent query. The query `pmerge` actually runs returns row numbers only (see [How it works](#how-it-works)); add `verbose` to display it.
 

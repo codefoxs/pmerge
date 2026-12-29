@@ -78,6 +78,15 @@ THEMES = {
     "dark": dict(bg="#0d1117", line="#3d444d", head="#151b23", text="#9198a1", title="#f0f6fc", tint=.16,
                  m="#b1bac4", u="#56d4dd", o="#79c0ff", k="#7ee787", j="#d2a8ff", c="#ffa657", w="#ff9bce"),
 }
+
+
+def css(t):
+    fills = "".join(f".{k}{{fill:{v}}}" for k, v in t.items() if k not in ("line", "tint"))
+    return f"{fills}.line{{stroke:{t['line']}}}rect.tint{{fill-opacity:{t['tint']}}}"
+
+
+# One file holds both themes. <picture> is avoided: Typora does not resolve relative srcset paths.
+STYLE = f"{css(THEMES['light'])}@media (prefers-color-scheme:dark){{{css(THEMES['dark'])}}}"
 FS, CW, LH, PAD, HEAD = 13, 7.4, 23, 18, 36
 TOKEN = re.compile(r"\[\[(\w):(.*?)\]\]")
 
@@ -100,7 +109,7 @@ def segments(line):
         yield col, line[pos:], None
 
 
-def panel(code, x, t):
+def panel(code, x):
     out = []
     for i, line in enumerate(code.split("\n")):
         y = HEAD + 14 + i * LH
@@ -112,27 +121,28 @@ def panel(code, x, t):
             px, w = x + PAD + col * CW, len(text) * CW
             if role and role != "m":
                 out.append(f'<rect x="{px - 3:.1f}" y="{y}" width="{w + 6:.1f}" height="{LH - 4}" rx="4" '
-                           f'fill="{t[role]}" fill-opacity="{t["tint"]}"/>')
+                           f'class="{role} tint"/>')
             # textLength keeps the columns aligned whatever monospace font is installed
             out.append(f'<text x="{px:.1f}" y="{y + 14}" textLength="{w:.1f}" '
-                       f'fill="{t[role] if role else t["text"]}"'
+                       f'class="{role or "text"}"'
                        f'{" font-weight=\"600\"" if role in ("j",) else ""}>{escape(text)}</text>')
     return "\n".join(out)
 
 
-def card(left, right, t):
+def card(left, right):
     n = max(left.count("\n"), right.count("\n")) + 1
     wl = 2 * PAD + CW * 54
     w = wl + 2 * PAD + CW * 47
     h = HEAD + 28 + n * LH - 4
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0f} {h}" width="{w:.0f}" height="{h}" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="{FS}">
+<style>{STYLE}</style>
 <clipPath id="r"><rect width="{w:.0f}" height="{h}" rx="10"/></clipPath>
-<g clip-path="url(#r)"><rect width="{w:.0f}" height="{h}" fill="{t["bg"]}"/><rect width="{w:.0f}" height="{HEAD}" fill="{t["head"]}"/></g>
-<rect x=".5" y=".5" width="{w - 1:.0f}" height="{h - 1}" rx="9.5" fill="none" stroke="{t["line"]}"/>
-<path d="M0 {HEAD}H{w:.0f}M{wl:.0f} 0V{h}" stroke="{t["line"]}"/>
-<g font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600" fill="{t["title"]}"><text x="{PAD}" y="23">pmerge</text><text x="{wl + PAD:.0f}" y="23">SQL</text></g>
-{panel(left, 0, t)}
-{panel(right, wl, t)}
+<g clip-path="url(#r)"><rect width="{w:.0f}" height="{h}" class="bg"/><rect width="{w:.0f}" height="{HEAD}" class="head"/></g>
+<rect x=".5" y=".5" width="{w - 1:.0f}" height="{h - 1}" rx="9.5" fill="none" class="line"/>
+<path d="M0 {HEAD}H{w:.0f}M{wl:.0f} 0V{h}" class="line"/>
+<g font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600" class="title"><text x="{PAD}" y="23">pmerge</text><text x="{wl + PAD:.0f}" y="23">SQL</text></g>
+{panel(left, 0)}
+{panel(right, wl)}
 </svg>
 '''
 
@@ -140,14 +150,10 @@ def card(left, right, t):
 def main():
     md = []
     for name, title, note, left, right in CASES:
-        for theme, t in THEMES.items():
-            (IMG / f"{name}_{theme}.svg").write_text(card(left, right, t), encoding="utf-8", newline="\n")
+        (IMG / f"{name}.svg").write_text(card(left, right), encoding="utf-8", newline="\n")
         md.append(f'''**{title}.** {note}
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/{name}_dark.svg">
-  <img src="docs/img/{name}_light.svg" width="100%" alt="{title}: pmerge code next to the equivalent SQL">
-</picture>
+<img src="docs/img/{name}.svg" width="100%" alt="{title}: pmerge code next to the equivalent SQL">
 
 <details>
 <summary>Copy the code</summary>
