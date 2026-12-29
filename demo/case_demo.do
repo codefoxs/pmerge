@@ -98,7 +98,7 @@ di as res "PASS"
 di as txt _n "== 8. 变量不存在时报错 =="
 use "case_m_lev.dta", clear
 cap noi pmerge "a.id=b.id" using "case_using.dta", keepusing(a.id a.nosuchvar) nogen
-assert _rc == 198
+assert _rc == 111
 di as res "PASS"
 
 di as txt _n "== 9. where() 引用大小写冲突列 =="

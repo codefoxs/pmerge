@@ -1,397 +1,432 @@
-*! Version 0.1.4 SQL-style merge for Stata, powered by DuckDB.
-
-cap program drop _pmerge_dump_meta
-program define _pmerge_dump_meta
-    syntax , OUTfile(string) [USINGside CONFlicts(string) LBLConflicts(string) RENames(string)]
-
-    * 用 " a b c " 形式做空格包围的子串匹配
-    * 注意：Stata 变量名/值标签名区分大小写（lev 与 LEV 是两个变量），
-    * 这里必须精确匹配，不能先 lower()，否则 LEV 会被误判成与 lev 冲突
-    local cc " `conflicts' "
-    local lc " `lblconflicts' "
-
-    * 解析 renames："from=to|from=to|..."
-    local nren 0
-    if `"`renames'"' != "" {
-        local _r `"`renames'"'
-        while `"`_r'"' != "" {
-            local _pp = strpos(`"`_r'"', "|")
-            if `_pp' > 0 {
-                local _one = substr(`"`_r'"', 1, `_pp'-1)
-                local _r = substr(`"`_r'"', `_pp'+1, .)
-            }
-            else {
-                local _one `"`_r'"'
-                local _r ""
-            }
-            local _eq = strpos("`_one'", "=")
-            if `_eq' > 0 {
-                local ++nren
-                local rfrom_`nren' = substr("`_one'", 1, `_eq'-1)
-                local rto_`nren' = substr("`_one'", `_eq'+1, .)
-            }
-        }
-    }
-
-    * 把所有值标签 dump 到临时 do 文件（label save 自带转义）
-    qui label dir
-    local _lbl_names `"`r(names)'"'
-    local has_lbls 0
-    tempfile lbltmp
-    if `"`_lbl_names'"' != "" {
-        cap qui label save using "`lbltmp'", replace
-        if !_rc local has_lbls 1
-    }
-
-    tempname h
-    qui file open `h' using "`outfile'", write replace text
-    file write `h' "* pmerge auto-generated label apply file" _n
-
-    * dataset label 仅 master 端写
-    if "`usingside'" == "" {
-        local dlbl : data label
-        if `"`dlbl'"' != "" {
-            file write `h' `"cap label data "`macval(dlbl)'""' _n
-        }
-    }
-
-    * 重写 label define 行：using 端冲突标签名加 _1
-    if `has_lbls' {
-        tempname fin
-        file open `fin' using "`lbltmp'", read text
-        file read `fin' line
-        while r(eof) == 0 {
-            local stripped = ltrim(`"`macval(line)'"')
-            if substr(`"`macval(stripped)'"', 1, 13) == "label define " {
-                local body = substr(`"`macval(stripped)'"', 14, .)
-                local sp = strpos(`"`macval(body)'"', " ")
-                if `sp' > 0 {
-                    local lname = substr(`"`macval(body)'"', 1, `sp'-1)
-                    local rest_ = substr(`"`macval(body)'"', `sp', .)
-                }
-                else {
-                    local lname `"`macval(body)'"'
-                    local rest_ ""
-                }
-                local lname_out "`lname'"
-                if "`usingside'" != "" {
-                    if strpos(`"`lc'"', " `lname' ") > 0 {
-                        local lname_out "`lname'_1"
-                    }
-                }
-                file write `h' `"cap noi label define `lname_out'`macval(rest_)'"' _n
-            }
-            else if `"`macval(line)'"' != "" {
-                file write `h' `"`macval(line)'"' _n
-            }
-            file read `fin' line
-        }
-        file close `fin'
-        cap erase "`lbltmp'"
-    }
-
-    * 每个变量
-    qui ds
-    local vars `r(varlist)'
-    foreach v of local vars {
-        local target "`v'"
-        if "`usingside'" != "" {
-            if strpos(`"`cc'"', " `v' ") > 0 {
-                local target "`v'_1"
-            }
-        }
-
-        local vlbl : variable label `v'
-        local vval : value label `v'
-        local vfmt : format `v'
-
-        local vval_out "`vval'"
-        if "`usingside'" != "" & "`vval'" != "" {
-            if strpos(`"`lc'"', " `vval' ") > 0 {
-                local vval_out "`vval'_1"
-            }
-        }
-
-        if `"`vlbl'"' != "" {
-            file write `h' `"cap label variable `target' "`macval(vlbl)'""' _n
-        }
-        if "`vval_out'" != "" {
-            file write `h' `"cap label values `target' `vval_out'"' _n
-        }
-        if "`vfmt'" != "" {
-            file write `h' `"cap format `target' `vfmt'"' _n
-        }
-
-        * master 端：keepcase rename 的 alias 也写一份
-        if "`usingside'" == "" & `nren' > 0 {
-            forvalues i = 1/`nren' {
-                if "`rfrom_`i''" == "`v'" {
-                    local atgt "`rto_`i''"
-                    if "`atgt'" != "`v'" {
-                        if `"`vlbl'"' != "" {
-                            file write `h' `"cap label variable `atgt' "`macval(vlbl)'""' _n
-                        }
-                        if "`vval'" != "" {
-                            file write `h' `"cap label values `atgt' `vval'"' _n
-                        }
-                        if "`vfmt'" != "" {
-                            file write `h' `"cap format `atgt' `vfmt'"' _n
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    file close `h'
-end
-
+*! SQL-style merge for Stata, powered by DuckDB.
+* 流程：只把条件列和行号写成临时 parquet -> DuckDB 算出行号对照表 -> 主表留在内存，
+* 按行号搬入 using 的列。临时文件和 frame 都用 Stata 的 temp 机制，出错也自动清理。
 
 cap program drop pmerge
-program define pmerge
-    * 处理 pmerge, clear
-    gettoken first rest : 0, parse(", ")
-    if `"`first'"' == "," {
-        gettoken second : rest, parse(" ")
-        if "`second'" == "clear" {
-            cap erase "./.pmerge_parquet/master.parquet"
-            cap erase "./.pmerge_parquet/using.parquet"
-            cap erase "./.pmerge_parquet/pmerge_data.parquet"
+program define pmerge, rclass
+    version 16.0
 
-            * 删除目录下可能残留的其他文件
-            local pmerge_dir "./.pmerge_parquet"
-            local flist : dir "`pmerge_dir'" files "*"
-            foreach f of local flist {
-                cap erase "`pmerge_dir'/`f'"
-            }
-
-            cap rmdir "./.pmerge_parquet"
-            if _rc == 0 {
-                di as res "pmerge: temporary files cleaned up"
-            }
-            else {
-                di as err "pmerge: failed to remove .pmerge_parquet directory"
-            }
-            exit
-        }
+    * pmerge, clear：清理旧版本留在工作目录下的 .pmerge_parquet
+    if ustrregexm(`"`0'"', "^\s*,\s*clear\s*$") {
+        _pmerge_clear
+        exit
     }
 
-    syntax anything using/, [KEEPUsing(string) JOINtype(string) KEEPCase(string) ///
-        WHERE(string asis) NOGENerate GENerate(name)]
+    syntax [anything(name=on_cond)] using/, [KEEPUsing(string) JOINtype(string) ///
+        KEEPCase(string) WHERE(string asis) NOGENerate GENerate(name)        ///
+        UNIQue(string) VERBose]
 
-    * 至少需要 keepusing 或 keepcase 之一
     if "`keepusing'" == "" & "`keepcase'" == "" {
         di as err "must specify at least one of keepusing() or keepcase()"
         exit 198
     }
-
-    * nogenerate 和 generate() 不能同时使用
     if "`nogenerate'" != "" & "`generate'" != "" {
         di as err "options nogenerate and generate() may not be combined"
         exit 198
     }
-
-    * 默认生成 _merge 变量名为 _merge
-    if "`nogenerate'" == "" & "`generate'" == "" {
-        local generate "_merge"
+    if "`nogenerate'" == "" & "`generate'" == "" local generate "_merge"
+    if !inlist("`unique'", "", "using", "master", "both") {
+        di as err "unique() must be using, master or both"
+        exit 198
+    }
+    if "`jointype'" == "" {
+        local jointype "LEFT"
+        di as txt "note: jointype() not specified; LEFT join used"
     }
 
-    * 生成 _merge 时强制使用 FULL JOIN
-    if "`nogenerate'" == "" {
-        if "`jointype'" != "" & upper("`jointype'") != "FULL" {
-            di as res "note: generate(_merge) requires FULL JOIN, overriding join(`jointype')"
-        }
-        local jointype "FULL"
-    }
-
-    cap mkdir ".pmerge_parquet"
-
-    * 解析 keepcase 中的 a_col -> alias 映射
-    local kc_renames ""
-    if `"`keepcase'"' != "" {
-        local _kc_rest `"`keepcase'"'
-        while `"`_kc_rest'"' != "" {
-            local _pp = strpos(`"`_kc_rest'"', "|")
-            if `_pp' > 0 {
-                local _grp = substr(`"`_kc_rest'"', 1, `_pp'-1)
-                local _kc_rest = substr(`"`_kc_rest'"', `_pp'+1, .)
-            }
-            else {
-                local _grp `"`_kc_rest'"'
-                local _kc_rest ""
-            }
-            local _nw : word count `_grp'
-            if `_nw' == 3 {
-                local _p1 : word 1 of `_grp'
-                local _p3 : word 3 of `_grp'
-                local _acol "`_p1'"
-                if substr("`_acol'", 1, 2) == "a." local _acol = substr("`_acol'", 3, .)
-                local kc_renames "`kc_renames'`_acol'=`_p3'|"
-            }
-            else if `_nw' == 2 {
-                local _p1 : word 1 of `_grp'
-                local _acol "`_p1'"
-                if substr("`_acol'", 1, 2) == "a." local _acol = substr("`_acol'", 3, .)
-                local kc_renames "`kc_renames'`_acol'=`_acol'|"
-            }
-        }
-    }
-
-    * 记录 master 列名/值标签名，供 using 端冲突检测（区分大小写）
-    qui ds
-    local master_cols_l "`r(varlist)'"
-    qui label dir
-    local master_lbls_l `"`r(names)'"'
-
-    * 清掉旧的 apply 文件
-    cap erase "./.pmerge_parquet/master_apply.do"
-    cap erase "./.pmerge_parquet/using_apply.do"
-
-    * 捕获 master 元数据
-    _pmerge_dump_meta, outfile("./.pmerge_parquet/master_apply.do") renames(`"`kc_renames'"')
-
-    qui pq save "./.pmerge_parquet/master.parquet", replace
-
-    if "`jointype'" == "" local jointype "FULL"
-
-    * 获取文件扩展名
-    local using_clean = subinstr("`using'", "\", "/", .)
-    local fname = substr("`using_clean'", strpos("`using_clean'", "/") + 1, .)
-    while strpos("`fname'", "/") > 0 {
-        local fname = substr("`fname'", strpos("`fname'", "/") + 1, .)
-    }
+    * using 的格式由扩展名决定；没有扩展名时按 Stata 习惯补 .dta，
+    * 其他扩展名（如 tempfile 的 .tmp）按 .dta 试读
+    local using = subinstr(`"`using'"', "\", "/", .)
+    local fname = substr(`"`using'"', strrpos(`"`using'"', "/") + 1, .)
     local ext ""
-    local tmp "`fname'"
-    while strpos("`tmp'", ".") > 0 {
-        local ext = substr("`tmp'", strpos("`tmp'", ".") + 1, .)
-        local tmp "`ext'"
+    if strpos(`"`fname'"', ".") {
+        local ext = lower(substr(`"`fname'"', strrpos(`"`fname'"', ".") + 1, .))
     }
-    local ext = lower("`ext'")
+    if "`ext'" == "" {
+        cap confirm file `"`using'"'
+        if _rc local using `"`using'.dta"'
+    }
+    local pm_direct = "`ext'" == "parquet"
+    if !strpos(`"`using'"', "://") & !(`pm_direct' & ustrregexm(`"`using'"', "[*?\[]")) {
+        confirm file `"`using'"'
+    }
 
-    if "`ext'" == "dta" {
-        preserve
-        qui use "`using'", clear
-        _pmerge_dump_meta, outfile("./.pmerge_parquet/using_apply.do") usingside ///
-            conflicts(`"`master_cols_l'"') lblconflicts(`"`master_lbls_l'"')
-        qui pq save "./.pmerge_parquet/using.parquet", replace
-        restore
-        local using_pq "./.pmerge_parquet/using.parquet"
+    _pmerge_findpy
+    local py `"`r(fn)'"'
+
+    tempname fu fp
+    tempfile master_pq using_pq output_pq
+    foreach f in master_pq using_pq output_pq {
+        local `f' = subinstr("``f''", "\", "/", .)
     }
-    else if "`ext'" == "sas7bdat" {
-        preserve
-        qui pq use_sas using "`using'", clear
-        qui pq save "./.pmerge_parquet/using.parquet", replace
-        restore
-        local using_pq "./.pmerge_parquet/using.parquet"
+
+    * ---- 两侧变量名 ----
+    qui describe, varlist
+    local pm_a_vars `r(varlist)'
+    if "`pm_a_vars'" == "" {
+        di as err "no variables defined"
+        exit 111
     }
-    else if "`ext'" == "sav" {
-        preserve
-        qui pq use_spss using "`using'", clear
-        qui pq save "./.pmerge_parquet/using.parquet", replace
-        restore
-        local using_pq "./.pmerge_parquet/using.parquet"
-    }
-    else if "`ext'" == "csv" {
-        preserve
-        qui pq use_csv using "`using'", clear
-        qui pq save "./.pmerge_parquet/using.parquet", replace
-        restore
-        local using_pq "./.pmerge_parquet/using.parquet"
-    }
-    else if "`ext'" == "parquet" {
-        local using_pq "`using'"
+    local N0 = _N
+    if `pm_direct' local using_pq `"`using'"'
+    else if inlist("`ext'", "sas7bdat", "sav", "csv") {
+        local reader = cond("`ext'" == "csv", "use_csv", cond("`ext'" == "sav", "use_spss", "use_sas"))
+        local ordered = cond("`ext'" == "csv", "", "preserve_order")
+        frame create `fu'
+        frame `fu' {
+            qui pq `reader' using `"`using'"', clear `ordered'
+            qui describe, varlist
+            local pm_b_vars `r(varlist)'
+        }
     }
     else {
-        di as err "unsupported file format: .`ext'"
-        di as err "supported formats: .dta .parquet .sas7bdat .sav .csv"
-        exit 198
+        cap qui describe using `"`using'"', varlist
+        if _rc {
+            if inlist("`ext'", "dta", "") describe using `"`using'"', short
+            di as err "unsupported file format: .`ext'"
+            di as err "supported formats: .dta .parquet .sas7bdat .sav .csv"
+            exit 198
+        }
+        local pm_b_vars `r(varlist)'
     }
 
-    * 统一路径为正斜杠
-    local master_pq = subinstr("./.pmerge_parquet/master.parquet", "\", "/", .)
-    local using_pq = subinstr("`using_pq'", "\", "/", .)
-    local output_pq = subinstr("./.pmerge_parquet/pmerge_data.parquet", "\", "/", .)
-
-    local sql_on `anything'
+    * ---- 解析选项 ----
+    local sql_on `on_cond'
+    local where_clause `where'
     local keepusing_vars `keepusing'
     local keepcase_vars `keepcase'
-    local where_clause `where'
     local merge_var `generate'
-    local nogen `nogenerate'
-    
-    //qui findfile pmerge.ado
-    //local precmdurl = ustrregexra(r(fn),"/pmerge.ado","")
-    //local cmdurl "`=ustrregexra("`precmdurl'","\\","/")'"
-    
-    //python script "`cmdurl'/pmerge.py"
-    python script "`c(sysdir_plus)'/py/pmerge.py"
-
-    * Python 端的用法错误（列名找不到/有歧义等）在这里按 Stata 的方式报出来
+    local pm_tmpdir "`c(tmpdir)'"
+    python script `"`py'"', args(plan)
     if `"`pm_error'"' != "" {
         di as err `"pmerge: `pm_error'"'
-        exit 198
+        exit `pm_rc'
     }
 
-    pq use "`output_pq'", clear
-
-    * 读回的列名与应有的名字按位置对齐后改回来。两种情况会不一致：
-    *   - DuckDB 标识符不区分大小写，仅大小写不同的输出列（如 lev/LEV）
-    *     只能先以占位名 __pm_oN 写出；
-    *   - pq use 会把 do、end、local 等关键字改成 _do、_end、_local，
-    *     而 Stata 本身允许这些变量名。
-    * 先把不一致的列改成临时名，再改成目标名，避免中途和尚未改回的列重名。
-    qui ds
-    local _have `r(varlist)'
-    local _n_have : word count `_have'
-    local _n_want : word count `pm_out_names'
-    if `_n_have' != `_n_want' {
-        di as err "pmerge: expected `_n_want' columns but read back `_n_have'"
-        exit 459
-    }
-    local _from ""
-    local _to ""
-    forvalues i = 1/`_n_have' {
-        local _h : word `i' of `_have'
-        local _w : word `i' of `pm_out_names'
-        if "`_h'" != "`_w'" {
-            cap confirm name `_w'
-            if _rc {
-                di as txt "note: column `_w' kept as `_h' (not a valid Stata name)"
-                continue
-            }
-            tempvar _tmp
-            rename `_h' `_tmp'
-            local _from "`_from' `_tmp'"
-            local _to "`_to' `_w'"
+    * ---- 导出条件列和行号 ----
+    if !`pm_direct' {
+        cap confirm frame `fu'
+        if _rc {
+            if "`pm_b_load'" == "" gettoken pm_b_load : pm_b_vars
+            frame create `fu'
+            frame `fu': qui use `pm_b_load' using `"`using'"', clear
+        }
+        frame `fu' {
+            tempvar row
+            qui gen double `row' = _n
+            qui pq save `pm_b_refs' `row' using "`using_pq'", replace
         }
     }
-    local _n : word count `_from'
-    forvalues i = 1/`_n' {
-        local _f : word `i' of `_from'
-        local _t : word `i' of `_to'
-        rename `_f' `_t'
+    tempvar row
+    qui gen double `row' = _n
+    cap noi qui pq save `pm_a_refs' `row' using "`master_pq'", replace
+    local rc = _rc
+    drop `row'
+    if `rc' exit `rc'
+
+    * ---- 连接 ----
+    python script `"`py'"', args(run)
+    if `"`pm_error'"' != "" {
+        di as err `"pmerge: `pm_error'"'
+        exit `pm_rc'
+    }
+    if `"`pm_type_warn'"' != "" {
+        di as res "warning: string compared with numeric: `pm_type_warn'"
+        di as res `"         the string is converted silently, so "001" and "1" both match 1"'
+    }
+    if inlist("`unique'", "using", "both") & `pm_dup_a' > 0 {
+        di as err "`pm_dup_a' master observations match more than one using observation"
+        exit 459
+    }
+    if inlist("`unique'", "master", "both") & `pm_dup_b' > 0 {
+        di as err "`pm_dup_b' using observations match more than one master observation"
+        exit 459
     }
 
-    * 还原 dta→parquet 过程中丢失的标签
-    cap qui do "./.pmerge_parquet/master_apply.do"
-    cap qui do "./.pmerge_parquet/using_apply.do"
+    frame create `fp'
+    frame `fp': qui pq use "`output_pq'", clear
+    local fsrc = cond(`pm_direct', "`fp'", "`fu'")
 
-    * 报告 _merge 结果
-    if "`nogen'" == "" {
-        di as txt ""
-        di as txt "    Result                      Number of obs"
-        di as txt "    -----------------------------------------"
-        qui count if `merge_var' == 1
-        di as txt "    Not matched (master only)    " as res %12.0fc r(N)
-        qui count if `merge_var' == 2
-        di as txt "    Not matched (using only)     " as res %12.0fc r(N)
-        qui count if `merge_var' == 3
-        di as txt "    Matched                      " as res %12.0fc r(N)
-        di as txt "    -----------------------------------------"
-        qui count
-        di as txt "    Total                        " as res %12.0fc r(N)
+    * keepcase 两侧类型不同就无法合并，趁主表还没动先报错
+    forvalues k = 1/`pm_nk' {
+        forvalues j = 1/2 {
+            local s : word `=2*`j'-1' of `pm_k`k''
+            local v : word `=2*`j'' of `pm_k`k''
+            if "`s'" == "a" cap confirm string variable `v'
+            else frame `fsrc': cap confirm string variable `v'
+            local str`j' = _rc == 0
+        }
+        if `str1' != `str2' {
+            di as err "keepcase(): cannot combine string and numeric variables (`pm_k`k'')"
+            exit 106
+        }
+    }
 
+    * ---- 组装：此后才改动内存中的数据 ----
+    foreach v of local pm_b_src {
+        tempvar t
+        local b_tmp `b_tmp' `t'
+    }
+    nobreak {
+        mata: _pmerge_assemble("`fp'", "`fsrc'", `pm_direct', "`generate'")
+
+        * keepcase：第一列非缺失取第一列，否则取第二列
+        forvalues k = 1/`pm_nk' {
+            forvalues j = 1/2 {
+                local s : word `=2*`j'-1' of `pm_k`k''
+                local v`j' : word `=2*`j'' of `pm_k`k''
+                if "`s'" == "b" {
+                    local p : list posof "`v`j''" in pm_b_src
+                    local v`j' : word `p' of `b_tmp'
+                }
+            }
+            tempvar kc`k'
+            qui clonevar `kc`k'' = `v1'
+            local t1 : type `v1'
+            local t2 : type `v2'
+            * replace 不会把 float 升为 double，须先转换以免丢精度
+            if "`t2'" == "double" | inlist("`t1' `t2'", "float long", "long float") {
+                qui recast double `kc`k''
+            }
+            qui replace `kc`k'' = `v2' if mi(`kc`k'') & !mi(`v2')
+        }
+        mata: _pmerge_finish("`generate'")
+    }
+    if "`generate'" != "" {
         label define _m_lbl 1 "master only" 2 "using only" 3 "matched", replace
-        label values `merge_var' _m_lbl
+        label values `generate' _m_lbl
     }
+
+    * ---- 报告 ----
+    if `"`pm_notes'"' != "" di as txt `"note: renamed `pm_notes'"'
+    if "`generate'" != "" {
+        di as txt _n "    Result                      Number of obs"
+        di as txt "    -----------------------------------------"
+        di as txt "    Not matched (master only)    " as res %12.0fc `pm_n1'
+        di as txt "    Not matched (using only)     " as res %12.0fc `pm_n2'
+        di as txt "    Matched                      " as res %12.0fc `pm_n3'
+        di as txt "    -----------------------------------------"
+        di as txt "    Total                        " as res %12.0fc `pm_n'
+    }
+    foreach x in N0 pm_n pm_dup_a {
+        local s_`x' = strtrim(string(``x'', "%20.0fc"))
+    }
+    di as txt "(`pm_join' join: " as res "`s_N0'" as txt " master obs -> " ///
+        as res "`s_pm_n'" as txt " obs)"
+    if `pm_dup_a' > 0 & "`pm_join'" != "CROSS" {
+        di as txt "note: " as res "`s_pm_dup_a'" as txt ///
+            " master obs matched more than one using obs and were duplicated"
+    }
+
+    return local sql `"`pm_sql'"'
+    return local jointype "`pm_join'"
+    return scalar N_dup_using = `pm_dup_b'
+    return scalar N_dup_master = `pm_dup_a'
+    return scalar N_matched = `pm_n3'
+    return scalar N_using_only = `pm_n2'
+    return scalar N_master_only = `pm_n1'
+    return scalar N_master = `N0'
+    return scalar N = `pm_n'
+end
+
+
+cap program drop _pmerge_clear
+program define _pmerge_clear
+    local dir "./.pmerge_parquet"
+    mata: st_local("found", strofreal(direxists("`dir'")))
+    if !`found' {
+        di as txt "pmerge: nothing to clean up"
+        exit
+    }
+    local flist : dir "`dir'" files "*"
+    foreach f of local flist {
+        cap erase "`dir'/`f'"
+    }
+    cap rmdir "`dir'"
+    if _rc di as err "pmerge: failed to remove .pmerge_parquet directory"
+    else di as res "pmerge: temporary files cleaned up"
+end
+
+
+* 定位 pmerge.py：先看 ado 同目录（开发版），再看 net install 的 py/ 目录
+cap program drop _pmerge_findpy
+program define _pmerge_findpy, rclass
+    qui findfile pmerge.ado
+    local dir = subinstr(`"`r(fn)'"', "\", "/", .)
+    local dir = substr(`"`dir'"', 1, strrpos(`"`dir'"', "/"))
+    foreach f in "`dir'pmerge.py" "`dir'../py/pmerge.py" ///
+        "`c(sysdir_plus)'py/pmerge.py" "`c(sysdir_personal)'py/pmerge.py" {
+        cap confirm file `"`f'"'
+        if !_rc {
+            local py `"`f'"'
+            continue, break
+        }
+    }
+    if `"`py'"' == "" {
+        di as err "pmerge.py not found; reinstall pmerge"
+        exit 601
+    }
+    return local fn `"`py'"'
+end
+
+
+version 16.0
+mata:
+
+// 值标签搬到主表：同名且内容相同则共用，内容不同则改名为 xxx_1
+string scalar _pmerge_label(string scalar name, string scalar fsrc,
+                            string scalar fmain)
+{
+    real colvector v, v0
+    string colvector t, t0
+    string scalar out
+    real scalar k, has
+
+    v = v0 = J(0, 1, .)
+    t = t0 = J(0, 1, "")
+    st_framecurrent(fsrc)
+    has = st_vlexists(name)
+    if (has) st_vlload(name, v, t)
+    st_framecurrent(fmain)
+
+    out = name
+    k = 0
+    while (st_vlexists(out)) {
+        if (has) {
+            st_vlload(out, v0, t0)
+            if (v == v0 & t == t0) return(out)
+        }
+        k++
+        out = usubstr(name, 1, 31 - strlen(strofreal(k))) + "_" + strofreal(k)
+    }
+    if (has) st_vlmodify(out, v, t)
+    return(out)
+}
+
+// 主表行按对照表增删到位，再按行号写入 using 的列（临时名）和合并指示变量
+void _pmerge_assemble(string scalar fp, string scalar fsrc, real scalar direct,
+                      string scalar gen)
+{
+    string scalar fmain, cnt, row, type, fmt, lbl, vl
+    string rowvector src, tmp
+    real colvector ra, rb, c, at, from
+    real scalar N, M, m, i, j, v, same
+    transmorphic colvector x
+    string scalar vlout
+
+    fmain = st_framecurrent()
+    N = st_nobs()
+    st_framecurrent(fp)
+    ra = st_data(., "ra")
+    rb = st_data(., "rb")
+    st_framecurrent(fmain)
+
+    M = rows(ra)
+    m = M ? sum(ra :< .) : 0
+    if (M > 1) {
+        if (any(ra[|2 \ M|] :< ra[|1 \ M - 1|])) {
+            errprintf("pmerge: internal error, join result is not in master order\n")
+            exit(459)
+        }
+    }
+
+    // 主表每行恰好出现一次时（LEFT 且无重复匹配）完全不动
+    same = (m == N)
+    if (same & N > 0) same = (ra[|1 \ N|] == (1::N))
+    if (!same) {
+        c = J(N, 1, 0)
+        for (i = 1; i <= m; i++) c[ra[i]] = c[ra[i]] + 1
+        cnt = st_tempname()
+        row = st_tempname()
+        st_store(., st_addvar("double", cnt), c)
+        st_store(., st_addvar("double", row), (1::N))
+        stata("qui keep if " + cnt)
+        if (max(c) > 1) {
+            stata("qui expand " + cnt)
+            stata("sort " + row + ", stable")
+        }
+        st_dropvar((cnt, row))
+    }
+    if (M > m) st_addobs(M - m)
+
+    src = tokens(st_local("pm_b_src"))
+    tmp = tokens(st_local("b_tmp"))
+    at = M ? selectindex(rb :< .) : J(0, 1, .)
+    from = direct ? at : rb[at]
+    for (j = 1; j <= cols(src); j++) {
+        st_framecurrent(fsrc)
+        v = _st_varindex(src[j])
+        if (v >= .) {
+            st_framecurrent(fmain)
+            errprintf("pmerge: a using column has a type Stata cannot hold\n")
+            exit(459)
+        }
+        type = st_vartype(v)
+        fmt = st_varformat(v)
+        lbl = st_varlabel(v)
+        vl = st_isnumvar(v) ? st_varvaluelabel(v) : ""
+        if (st_isnumvar(v)) x = st_data(., v)
+        else x = st_sdata(., v)
+        st_framecurrent(fmain)
+
+        v = st_addvar(type, tmp[j])
+        if (rows(at)) {
+            if (st_isnumvar(v)) st_store(at, v, x[from, 1])
+            else st_sstore(at, v, x[from, 1])
+        }
+        st_varformat(v, fmt)
+        st_varlabel(v, lbl)
+        if (vl != "") {
+            vlout = _pmerge_label(vl, fsrc, fmain)
+            st_varvaluelabel(v, vlout)
+        }
+    }
+
+    if (gen != "") {
+        v = st_addvar("byte", st_tempname())
+        if (M) st_store(., v, 3 :- 2 * (rb :>= .) :- (ra :>= .))
+        st_local("m_tmp", st_varname(v))
+    }
+}
+
+// 去掉不保留的列，临时名改为最终名，按 keepusing()/keepcase() 的顺序排列
+void _pmerge_finish(string scalar gen)
+{
+    string rowvector kind, src, name, bsrc, btmp, cur, all, drop
+    real scalar i, n
+    string scalar t
+
+    kind = tokens(st_local("pm_o_kind"))
+    src = tokens(st_local("pm_o_src"))
+    name = tokens(st_local("pm_o_name"))
+    bsrc = tokens(st_local("pm_b_src"))
+    btmp = tokens(st_local("b_tmp"))
+    n = cols(kind)
+    cur = src
+    for (i = 1; i <= n; i++) {
+        if (kind[i] == "b") cur[i] = btmp[selectindex(bsrc :== src[i])]
+        else if (kind[i] == "k") cur[i] = st_local("kc" + src[i])
+        else if (src[i] != name[i]) {
+            t = st_tempname()
+            st_varrename(src[i], t)
+            cur[i] = t
+        }
+    }
+    if (gen != "") {
+        cur = cur, st_local("m_tmp")
+        name = name, gen
+        n++
+    }
+
+    all = st_varname(1..st_nvar())
+    drop = J(1, 0, "")
+    for (i = 1; i <= cols(all); i++) {
+        if (!anyof(cur, all[i])) drop = drop, all[i]
+    }
+    if (cols(drop)) st_dropvar(drop)
+    for (i = 1; i <= n; i++) {
+        if (cur[i] != name[i]) st_varrename(cur[i], name[i])
+    }
+    if (st_varname(1..st_nvar()) != name) stata("order " + invtokens(name))
+}
 end

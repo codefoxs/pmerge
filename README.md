@@ -8,7 +8,9 @@ Perform non-equi joins, range matching, and cross-format merges directly in Stat
 
 Stata's native `merge` only supports equi-joins. Common research tasks like CRSP-Compustat linking require range matching (`a.datadate >= b.linkdt AND a.datadate <= b.linkenddt`), which forces awkward workarounds with `joinby` + `keep if`. **pmerge** brings SQL JOIN syntax into Stata, making these operations simple and fast.
 
-+ **SQL JOIN syntax** — LEFT, RIGHT, INNER, FULL, CROSS joins with arbitrary ON conditions
++ **SQL JOIN syntax** — LEFT, RIGHT, INNER, FULL, CROSS and ASOF joins with arbitrary ON conditions
++ **Master stays in memory** — row order, storage types, labels, notes and extended missing values are untouched
++ **Fast on large files** — only the columns you use are read; only the ON/WHERE columns are sent to DuckDB
 + **Non-equi joins** — range matching, inequality conditions, date interval lookups
 + **Cross-format** — merge across .dta, .parquet, .sas7bdat, .sav, .csv files (highly recommend parquet!)
 + **Familiar output** — generates `_merge` indicator (1/2/3) just like native `merge`
@@ -17,7 +19,7 @@ Stata's native `merge` only supports equi-joins. Common research tasks like CRSP
 ## Requirements
 
 + Stata 16.0+
-+ Python 3.8+ with `duckdb` and `pandas` (`pip install duckdb pandas`)
++ Python 3.8+ with `duckdb` (`pip install duckdb`)
 + [`pq`](https://github.com/jrothbaum/stata_parquet_io) command installed
 
 ## Install
@@ -44,15 +46,6 @@ Make sure `pq` is installed in Stata:
 ssc install pq, replace
 ```
 
-Make sure `duckdb` has installed `read_stat`:
-
-```python
-import duckdb
-con = duckdb.connect()
-con.execute("INSTALL read_stat FROM community")
-con.close()
-```
-
 ## Syntax
 
 ```stata
@@ -63,13 +56,16 @@ pmerge , clear
 
 | Option               | Description                                                  |
 | -------------------- | ------------------------------------------------------------ |
-| `keepusing(varlist)` | Using variables to keep; master kept unless an `a.` column is named. `*` = all, `a.*` = master all, `b.*` = using all |
-| `keepcase(spec)`     | CASE WHEN for key columns. Format: `a.col b.col alias | ...` |
-| `jointype(type)`     | LEFT / RIGHT / INNER / FULL / CROSS. Default: FULL           |
+| `keepusing(varlist)` | Using variables to keep; master kept unless an `a.` column is named. `*` = all, `a.*` = master all, `b.*` = using all. Wildcards (`c_*`, `x?`) and ranges (`x1-x5`) are allowed |
+| `keepcase(spec)`     | Combine two key columns into one. Format: `a.col b.col alias \| ...` |
+| `jointype(type)`     | LEFT / RIGHT / INNER / FULL / CROSS / ASOF / ASOF LEFT. Default: **LEFT** |
 | `where(condition)`   | SQL WHERE filter applied after JOIN                          |
+| `unique(side)`       | `using`: error if a master obs matches more than one using obs; `master`: the reverse; `both` |
 | `nogenerate`         | Suppress `_merge` variable                                   |
 | `generate(varname)`  | Custom name for merge indicator. Default: `_merge`           |
-| `clear`              | Delete temporary files in `.pmerge_parquet/`                 |
+| `verbose`            | Display the SQL query                                        |
+
+At least one of `keepusing()` and `keepcase()` is required. `pmerge, clear` is only needed to remove a `.pmerge_parquet/` folder left behind by an earlier version; temporary files now live in Stata's temporary directory and are removed automatically, so several Stata sessions can run `pmerge` in the same folder.
 
 ## Examples
 
@@ -86,7 +82,15 @@ pmerge "a.id=b.id" using "supplement.dta", keepusing(x1 x2)
 use compustat, clear
 pmerge "a.gvkey=b.gvkey AND a.datadate>=b.linkdt AND (a.datadate<=b.linkenddt OR b.linkenddt IS NULL)" ///
     using "ccm_link.parquet", ///
-    keepusing(permno permco) nogen join(LEFT)
+    keepusing(permno permco) nogen join(LEFT) unique(using)
+```
+
+`unique(using)` stops with an error, leaving the data unchanged, if the link table would duplicate a master row.
+
+### CROSS JOIN
+
+```stata
+pmerge using "dates.dta", keepusing(date) nogen join(CROSS)
 ```
 
 ### FULL JOIN with keepcase
@@ -125,14 +129,16 @@ pmerge, clear
 
 ## How it works
 
-1. Stata saves the current dataset (master) as a temporary Parquet file
-2. The using file is converted to Parquet if needed (.dta, .sas7bdat, .sav, .csv)
-3. A Python script constructs and executes a SQL query via DuckDB
-4. The result is saved as Parquet and loaded back into Stata via `pq`
+1. The columns used in `ON` and `where()`, plus a row number, are saved to temporary Parquet files (master and using)
+2. DuckDB joins them and returns pairs of row numbers, in master order
+3. The master stays in memory; rows are dropped or duplicated only if the join requires it
+4. The using columns are copied in by row number, together with their storage types, formats and labels
+
+For a `.parquet` using file, DuckDB reads the needed columns directly from the file.
 
 ## Merge indicator
 
-By default, `pmerge` generates a `_merge` variable (forces FULL JOIN):
+By default, `pmerge` generates a `_merge` variable. It works with every join type: `join(LEFT)` never yields 2, `join(FULL)` yields all three values.
 
 ```
     Result                      Number of obs
@@ -150,7 +156,25 @@ By default, `pmerge` generates a `_merge` variable (forces FULL JOIN):
 | 2     | using only  | Observation from using only   |
 | 3     | matched     | Observation matched from both |
 
-Use `nogenerate` to suppress, or `generate(varname)` to customize the variable name.
+Use `nogenerate` to suppress, or `generate(varname)` to customize the variable name. If the variable already exists, `pmerge` stops with an error, as `merge` does.
+
+## Stored results
+
+`r(N)`, `r(N_master)` (obs before the merge), `r(N_matched)`, `r(N_master_only)`, `r(N_using_only)`, `r(N_dup_master)` (master obs matched more than once), `r(N_dup_using)`, `r(jointype)`, `r(sql)`.
+
+## Differences from native merge
+
++ A numeric missing key is NULL in SQL and never matches, not even another missing; `merge` matches `.` with `.`. Empty strings do match each other.
++ In SQL conditions `b.x > 5` is not true when `b.x` is missing.
++ Comparing a string with a number converts the string, so `"001"` and `"1"` both match 1. `pmerge` displays a warning; use `CAST()` to be explicit.
++ In a `.csv` file, codes such as `001` may be read as numbers.
+
+## Changes since 0.1.4
+
++ The default join is LEFT (was FULL), and generating `_merge` no longer forces FULL. **Write `join(FULL)` where you need using-only rows.**
++ `_merge` is now correct when a key, or the first variable in the ON condition, is missing.
++ `keepcase()` without `keepusing()` keeps the master variables, and malformed groups are errors.
++ A variable that is not found returns code 111 (was 198).
 
 ## keepusing keeps the master by default
 
@@ -161,20 +185,12 @@ pmerge "a.id=b.id" using "u.dta", keepusing(x1) nogen join(LEFT)        // maste
 pmerge "a.id=b.id" using "u.dta", keepusing(a.id b.x1) nogen join(LEFT)  // id and x1 only
 ```
 
-Versions before 0.1.4 always used the explicit list, so `keepusing(x1 x2)` silently dropped every master variable unless `a.*` was added.
-
-## Variables named after Stata keywords
-
-The Parquet reader renames columns called `do`, `end`, `local` and other Stata or Mata keywords to `_do`, `_end`, `_local`, although Stata accepts them as variable names (Compustat has `do`, discontinued operations). Since 0.1.4 `pmerge` restores the original names after reading the result back, together with their labels and formats.
-
-After updating, run `discard` (or restart Stata) in any session that has already used `pmerge`, so the new ado file is loaded.
-
 ## Duplicate column names
 
-When master and using share column names, master columns keep their original names and using-side duplicates are automatically renamed with a `_1` suffix. Columns handled by `keepcase` are excluded from renaming.
+When master and using share column names, master columns keep their original names and using-side duplicates are automatically renamed with a `_1` suffix. Columns combined by `keepcase` are not repeated. Names longer than 32 characters are shortened.
 
 ```
-note: using-side duplicate columns renamed with _1 suffix: gvkey, year
+note: renamed b.gvkey -> gvkey_1, b.year -> year_1
 ```
 
 ## Variable names are case sensitive
@@ -188,6 +204,12 @@ Column references are matched exactly first. A differently-cased spelling still 
 ```
 . pmerge "a.id=b.id" using "u.dta", keepusing(a.Lev)
 pmerge: a.Lev is ambiguous: master data has lev and LEV -- spell it exactly
+```
+
+## Tests
+
+```stata
+do "tests/test_pmerge.do" "path/to/pmerge"
 ```
 
 ## Author

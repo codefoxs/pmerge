@@ -1,261 +1,481 @@
-import duckdb, re
+"""pmerge 的 Python 端，由 pmerge.ado 分两次调用。
+
+plan  解析 on/keepusing/keepcase/where，告诉 ado 该导出哪些列、结果由哪些列组成；
+run   在 DuckDB 里只用条件列和行号做连接，写出「主表行号–using 行号」对照表。
+
+数据本身不经过 DuckDB：主表留在 Stata 内存里，using 的列由 ado 按行号搬过来，
+因此存储类型、扩展缺失值、标签和行顺序都不会因为中转而改变。
+using 是 .parquet 时例外，所需的列由 DuckDB 直接读出，不必整表载入 Stata。
+"""
+import re
+import sys
 from collections import Counter
-from sfi import Macro
+
+import duckdb
+from sfi import Macro, SFIToolkit
 
 
 class PmergeError(Exception):
-    pass
+    def __init__(self, msg, rc=198):
+        super().__init__(msg)
+        self.rc = rc
+
+
+JOINS = {"LEFT", "RIGHT", "INNER", "FULL", "CROSS", "ASOF", "ASOF LEFT"}
+
+# a.var / b.var / a."var"。\w 覆盖 Unicode，中文及中英混合变量名都能整体匹配
+_REF_PAT = r'(?<![\w."])([abAB])\.(?:"((?:[^"]|"")+)"|([^\W\d]\w*))'
+_REF = re.compile(_REF_PAT)
+_STR = re.compile(r"('(?:[^']|'')*')")
+_WORD = re.compile(r"[^\W\d]\w*")
+_CMP = re.compile(_REF_PAT + r"\s*(?:=|==|<>|!=|<=|>=|<|>)\s*" + _REF_PAT)
+
+_RESERVED = set(
+    "_all _b byte _coef _cons double float if in int long _n _N _pi _pred _rc "
+    "_skip str strL using with".split()
+)
+
+SIDE_NAME = {"a": "master", "b": "using"}
 
 
 def q(name):
-    """引号包裹标识符，防止列名撞上 SQL 关键字（year/order/case ...）"""
     return '"' + name.replace('"', '""') + '"'
 
 
-_REF = re.compile(r"\b([ab])\.([A-Za-z_][A-Za-z0-9_]*)")
-_STR = re.compile(r"('(?:[^']|'')*')")
+def lit(text):
+    return "'" + text.replace("'", "''") + "'"
 
 
-def build(con):
-    """解析 Stata 传进来的选项，返回 (SQL, 输出列在 Stata 里应有的名字)"""
-    master_pq = Macro.getLocal("master_pq").replace("\\", "/")
-    using_pq = Macro.getLocal("using_pq").replace("\\", "/")
-    output_pq = Macro.getLocal("output_pq").replace("\\", "/")
-    sql_on = Macro.getLocal("sql_on")
-    keepusing_vars = Macro.getLocal("keepusing_vars")
-    jointype = Macro.getLocal("jointype")
-    keepcase_vars = Macro.getLocal("keepcase_vars")
-    where_clause = Macro.getLocal("where_clause")
-    merge_var = Macro.getLocal("merge_var")
-    nogen = Macro.getLocal("nogen")
+def get(name):
+    return Macro.getLocal(name)
 
-    # ── 取 parquet 的真实列名 ────────────────────────────────────────────
-    # 不能用 DESCRIBE / read_parquet 拿列名：DuckDB 的标识符大小写不敏感，
-    # 会把 lev/LEV 这种「同名不同 case」的列自动改成 lev/LEV_1，
-    # 而且 a.LEV（甚至 a."LEV"）会静默解析到 a.lev —— 数据错了还不报错。
-    # parquet_schema 读的是文件元数据，返回的才是 Stata 存进去的原始变量名。
-    def true_cols(path):
-        rows = con.execute(
-            "SELECT name FROM parquet_schema(?) WHERE num_children IS NULL", [path]
-        ).fetchall()
-        return [r[0] for r in rows]
 
-    master_cols = true_cols(master_pq)
-    using_cols = true_cols(using_pq)
+def split_sql(expr):
+    """[(文本, 是否字符串字面量)]：字面量里的 a.xxx 不是列引用"""
+    return [(seg, i % 2 == 1) for i, seg in enumerate(_STR.split(expr or ""))]
 
-    # ── 给大小写冲突的列分配无冲突的内部句柄 ─────────────────────────────
-    # 只有真正冲突的列才换名，其余列保留原名，
-    # 这样用户在 where()/on 里写的不带表前缀的列名仍然照常可用。
-    def make_handles(cols, side):
-        cnt = Counter(c.lower() for c in cols)
-        return [
-            "__pm_{}{}".format(side, i) if cnt[c.lower()] > 1 else c
-            for i, c in enumerate(cols)
-        ]
 
-    sides = {
-        "a": (master_cols, make_handles(master_cols, "a"), "master"),
-        "b": (using_cols, make_handles(using_cols, "b"), "using"),
-    }
+def ref_name(quoted, plain):
+    return quoted.replace('""', '"') if quoted else plain
 
-    def find_col(side, name):
-        """定位列下标：先精确匹配（Stata 语义），再退回唯一的忽略大小写匹配"""
-        cols = sides[side][0]
+
+def parquet_columns(con, path):
+    """parquet 顶层列的真实列名（按顺序）。
+
+    DuckDB 标识符不区分大小写，DESCRIBE 会把 lev/LEV 改成 lev/LEV_1，
+    a.LEV 还会静默取到 a.lev，所以要从文件元数据里读原始列名。
+    """
+    rows = con.execute(
+        "SELECT file_name, name, num_children FROM parquet_schema(?)", [path]
+    ).fetchall()
+    first = rows[0][0]
+    rows = [r for r in rows if r[0] == first]
+    names, i = [], 1
+
+    def skip(i):
+        n = rows[i][2] or 0
+        i += 1
+        for _ in range(n):
+            i = skip(i)
+        return i
+
+    while i < len(rows):
+        names.append(rows[i][1])
+        i = skip(i)
+    # 分区目录（hive）带出来的列不在文件元数据里，排在最后
+    desc = con.execute("DESCRIBE SELECT * FROM read_parquet(?)", [path]).fetchall()
+    return names + [r[0] for r in desc[len(names):]]
+
+
+class Plan:
+    def __init__(self, con):
+        self.direct = get("pm_direct") == "1"
+        self.sql_on = get("sql_on").strip()
+        self.where = get("where_clause").strip()
+        self.merge_var = get("merge_var").strip()
+        self.join = self.parse_join(get("jointype"))
+        self.cols = {
+            "a": get("pm_a_vars").split(),
+            "b": parquet_columns(con, get("using_pq")) if self.direct
+            else get("pm_b_vars").split(),
+        }
+        self.parse_keepcase(get("keepcase_vars"))
+        self.parse_keepusing(get("keepusing_vars"))
+        self.name_outputs()
+        self.collect_refs()
+
+    def parse_join(self, text):
+        join = " ".join(w for w in text.upper().split() if w != "OUTER")
+        if join not in JOINS:
+            raise PmergeError(
+                "jointype({}) is not one of LEFT, RIGHT, INNER, FULL, CROSS, "
+                "ASOF or ASOF LEFT".format(text)
+            )
+        if join == "CROSS" and self.sql_on:
+            raise PmergeError(
+                "a CROSS join takes no ON condition; omit it, or use where()"
+            )
+        if join != "CROSS" and not self.sql_on:
+            raise PmergeError("an ON condition is required")
+        return join
+
+    # ── 列定位 ───────────────────────────────────────────────────────────
+    def find(self, side, name):
+        """先精确匹配（Stata 语义），再退回唯一的忽略大小写匹配"""
+        cols = self.cols[side]
         if name in cols:
             return cols.index(name)
         hits = [i for i, c in enumerate(cols) if c.lower() == name.lower()]
-        if len(hits) == 1:
-            return hits[0]
         if len(hits) > 1:
             raise PmergeError(
                 "{}.{} is ambiguous: {} data has {} -- spell it exactly".format(
-                    side, name, sides[side][2],
-                    " and ".join(cols[i] for i in hits),
+                    side, name, SIDE_NAME[side], " and ".join(cols[i] for i in hits)
                 )
             )
-        return None
+        return hits[0] if hits else None
 
-    def ref(side, name):
-        """返回 (SQL 表达式, 该列在 Stata 里的真实变量名)"""
-        if side not in sides:
-            raise PmergeError("unknown table prefix '{}.' (only a. and b.)".format(side))
-        i = find_col(side, name)
+    def need(self, side, name):
+        i = self.find(side, name)
         if i is None:
             raise PmergeError(
-                "variable {} not found in {} data".format(name, sides[side][2])
+                "variable {} not found in {} data".format(name, SIDE_NAME[side]), 111
             )
-        return "{}.{}".format(side, q(sides[side][1][i])), sides[side][0][i]
+        return i
 
-    def ref_text(token):
-        """处理 'a.stkcd' 这种带表前缀的写法"""
-        if "." not in token:
-            raise PmergeError("'{}' must be written as a.var or b.var".format(token))
-        side, name = token.split(".", 1)
-        return ref(side, name)
+    def select(self, side, pat):
+        """单个变量、通配符（* ?）或区间（x1-x5）-> 列下标"""
+        i = self.find(side, pat)
+        if i is not None:
+            return [i]
+        cols = self.cols[side]
+        if "*" in pat or "?" in pat:
+            rx = re.compile(
+                "".join({"*": ".*", "?": "."}.get(c, re.escape(c)) for c in pat)
+            )
+            hits = [i for i, c in enumerate(cols) if rx.fullmatch(c)]
+            if not hits and pat != "*":
+                raise PmergeError(
+                    "no variable in {} data matches {}".format(SIDE_NAME[side], pat), 111
+                )
+            return hits
+        if "-" in pat:
+            lo, hi = pat.split("-", 1)
+            if hi[:2].lower() == side + ".":
+                hi = hi[2:]
+            lo, hi = self.need(side, lo), self.need(side, hi)
+            if lo > hi:
+                raise PmergeError("{} is not in dataset order".format(pat))
+            return list(range(lo, hi + 1))
+        return [self.need(side, pat)]
 
-    def rewrite(expr):
-        """把 on()/where() 里的 a.xxx / b.xxx 换成内部句柄，字符串字面量原样保留"""
-        if not expr:
-            return expr
-        out = []
-        for i, seg in enumerate(_STR.split(expr)):
-            if i % 2 == 1:
-                out.append(seg)
-            else:
-                out.append(_REF.sub(lambda m: ref(m.group(1), m.group(2))[0], seg))
-        return "".join(out)
-
-    # ── 解析 keepcase ────────────────────────────────────────────────────
-    kc_groups = []
-    case_aliases = set()
-    if keepcase_vars and keepcase_vars.strip():
-        for group in keepcase_vars.split("|"):
+    # ── 选项解析 ─────────────────────────────────────────────────────────
+    def parse_keepcase(self, text):
+        self.groups = []  # [(side1, idx1, side2, idx2, alias)]
+        if not text.strip():
+            return
+        for group in text.split("|"):
             parts = group.split()
             if len(parts) not in (2, 3):
-                continue
-            a_expr, a_name = ref_text(parts[0])
-            b_expr, _ = ref_text(parts[1])
-            alias = parts[2] if len(parts) == 3 else a_name
-            kc_groups.append((a_expr, b_expr, alias))
-            case_aliases.add(alias)
-
-    # ── 组装输出列：(SQL 表达式, Stata 变量名) ───────────────────────────
-    out_cols = [
-        ("CASE WHEN {0} IS NOT NULL THEN {0} ELSE {1} END".format(a_expr, b_expr), alias)
-        for a_expr, b_expr, alias in kc_groups
-    ]
-
-    def expand(side):
-        """展开 a.* / b.*：master 列保持原名，using 端「完全同名」的列加 _1 后缀"""
-        if side not in sides:
-            raise PmergeError("unknown table prefix '{}.' (only a. and b.)".format(side))
-        cols, handles, _ = sides[side]
-        for c, h in zip(cols, handles):
-            if c in case_aliases:
-                continue
-            name = c + "_1" if (side == "b" and c in master_cols) else c
-            out_cols.append(("{}.{}".format(side, q(h)), name))
-
-    if keepusing_vars and keepusing_vars.strip():
-        if keepusing_vars.strip() == "*":
-            expand("a")
-            expand("b")
-        else:
-            tokens = keepusing_vars.split()
-            # 和原生 merge 一致：keepusing() 没有引用任何 a. 列时，master 全部保留，
-            # keepusing() 只挑 using 端的列。0.1.4 之前这种写法只输出所列的列，
-            # 帮助文件里 keepusing(x1 x2) 之类的例子会把 master 变量全部丢掉。
-            # 写了 a.xxx 或 a.* 的，仍按所列取列，可以借此只保留 master 的一部分。
-            keep_master = not any(t.lower().startswith("a.") for t in tokens)
-            if keep_master:
-                expand("a")
-            for v in tokens:
-                if "." in v:
-                    prefix, col = v.split(".", 1)
-                    if col == "*":
-                        expand(prefix)
-                    else:
-                        out_cols.append(ref_text(v))
-                elif find_col("b", v) is not None:
-                    out_cols.append(ref("b", v))
-                elif keep_master and find_col("a", v) is not None:
-                    continue  # 已随 a.* 保留
-                else:
-                    out_cols.append(ref("a", v))
-
-    # ── _merge ───────────────────────────────────────────────────────────
-    if not nogen and merge_var:
-        a_match = re.search(r"\ba\.([A-Za-z_][A-Za-z0-9_]*)", sql_on)
-        b_match = re.search(r"\bb\.([A-Za-z_][A-Za-z0-9_]*)", sql_on)
-        if a_match and b_match:
-            a_ref = ref("a", a_match.group(1))[0]
-            b_ref = ref("b", b_match.group(1))[0]
-            out_cols.append(
-                (
-                    "CASE "
-                    "WHEN {0} IS NOT NULL AND {1} IS NOT NULL THEN 3 "
-                    "WHEN {0} IS NOT NULL THEN 1 "
-                    "ELSE 2 "
-                    "END".format(a_ref, b_ref),
-                    merge_var,
+                raise PmergeError(
+                    "keepcase(): '{}' must be 'a.var b.var' or 'a.var b.var newname'"
+                    .format(group.strip())
                 )
+            src = []
+            for p in parts[:2]:
+                m = _REF.fullmatch(p)
+                if not m:
+                    raise PmergeError(
+                        "keepcase(): '{}' must be written as a.var or b.var".format(p)
+                    )
+                side = m.group(1).lower()
+                src.append((side, self.need(side, ref_name(m.group(2), m.group(3)))))
+            alias = parts[2] if len(parts) == 3 else self.cols[src[0][0]][src[0][1]]
+            self.groups.append((*src[0], *src[1], alias))
+        dup = [k for k, n in Counter(g[4] for g in self.groups).items() if n > 1]
+        if dup:
+            raise PmergeError("keepcase(): name {} used twice".format(dup[0]))
+
+    def parse_keepusing(self, text):
+        """得到 self.items：[(side, idx, 是否来自 *)]，不含 keepcase 列"""
+        merged = {}  # 已并入 keepcase 同名结果的来源列，不再单独输出
+        for s1, i1, s2, i2, alias in self.groups:
+            for s, i in ((s1, i1), (s2, i2)):
+                if self.cols[s][i] == alias:
+                    merged[(s, i)] = True
+        aliases = {g[4] for g in self.groups}
+
+        tokens = re.sub(r"\s*-\s*", "-", text).split()
+        # 没有引用任何 a. 列时 master 全部保留，与原生 merge 一致
+        keep_master = not any(t[:2].lower() == "a." for t in tokens)
+        picked = []
+        if keep_master:
+            picked += [("a", i, True) for i in range(len(self.cols["a"]))]
+        for t in tokens:
+            if t == "*":
+                picked += [("a", i, True) for i in range(len(self.cols["a"]))]
+                picked += [("b", i, True) for i in range(len(self.cols["b"]))]
+                continue
+            if t[1:2] == "." and t[0].lower() in "ab":
+                side, pat = t[0].lower(), t[2:]
+            elif "." in t:
+                raise PmergeError(
+                    "keepusing(): unknown table prefix in '{}' (only a. and b.)".format(t)
+                )
+            else:
+                side, pat = "b", t
+                plain = not re.search(r"[*?-]", t)
+                if plain and self.find("b", t) is None and self.find("a", t) is not None:
+                    side = "a"
+            picked += [(side, i, pat == "*") for i in self.select(side, pat)]
+
+        self.items, seen = [], set()
+        for side, i, star in picked:
+            if (side, i) in seen or (side, i) in merged:
+                continue
+            if side == "a" and self.cols["a"][i] in aliases:
+                raise PmergeError(
+                    "keepcase(): {} already exists in master data; choose another name"
+                    .format(self.cols["a"][i]), 110
+                )
+            seen.add((side, i))
+            self.items.append((side, i, star))
+
+    # ── 输出列命名 ───────────────────────────────────────────────────────
+    def name_outputs(self):
+        used, self.notes = set(), []
+        names = {}
+
+        def legal(name):
+            new = re.sub(r"\W", "_", name)[:32] or "_"
+            if new[0].isdigit() or new in _RESERVED or re.fullmatch(r"str\d+", new):
+                new = ("_" + new)[:32]
+            return new
+
+        def claim(key, want):
+            base, k = legal(want), 0
+            name = base
+            while name in used:
+                k += 1
+                tail = "_{}".format(k)
+                name = base[: 32 - len(tail)] + tail  # Stata 变量名最长 32 个字符
+            used.add(name)
+            names[key] = name
+
+        for k, g in enumerate(self.groups):
+            if legal(g[4]) != g[4]:
+                raise PmergeError("keepcase(): {} is not a valid name".format(g[4]))
+            claim(("k", k), g[4])
+        # master 先占名，同名时改的总是 using 端，与 keepusing() 里的书写顺序无关
+        for side in "ab":
+            for s, i, star in self.items:
+                if s != side:
+                    continue
+                c = self.cols[s][i]
+                want = c
+                # b.* 展开时，凡 master 有同名列（即使没保留）一律加 _1
+                if side == "b" and star and c in self.cols["a"]:
+                    want = legal(c)[:30] + "_1"
+                claim((s, i), want)
+                if names[(s, i)] != c:
+                    self.notes.append(
+                        "{}.{} -> {}".format(s, c, names[(s, i)])
+                    )
+        if self.merge_var and self.merge_var in used:
+            raise PmergeError(
+                "variable {} already defined; drop it, or use generate() or nogenerate"
+                .format(self.merge_var), 110
+            )
+        self.names = names
+
+    # ── 条件里用到的列 ───────────────────────────────────────────────────
+    def collect_refs(self):
+        need = {"a": set(), "b": set()}
+        for expr in (self.sql_on, self.where):
+            for seg, is_str in split_sql(expr):
+                if is_str:
+                    continue
+                for m in _REF.finditer(seg):
+                    side = m.group(1).lower()
+                    need[side].add(self.need(side, ref_name(m.group(2), m.group(3))))
+                # 不带前缀的列名也允许：凡能对上某一侧列名的词都带上，歧义交给 DuckDB 报
+                words = {w.lower() for w in _WORD.findall(_REF.sub(" ", seg))}
+                for side in "ab":
+                    for i, c in enumerate(self.cols[side]):
+                        if c.lower() in words:
+                            need[side].add(i)
+        self.refs = {s: sorted(v) for s, v in need.items()}
+
+    # ── 交给 ado 的结果 ──────────────────────────────────────────────────
+    def using_sources(self):
+        """需要从 using 取数的列下标（输出列 + keepcase 来源列）"""
+        idx = [i for s, i, _ in self.items if s == "b"]
+        for s1, i1, s2, i2, _ in self.groups:
+            idx += [i for s, i in ((s1, i1), (s2, i2)) if s == "b"]
+        return list(dict.fromkeys(idx))
+
+    def export(self):
+        a, b = self.cols["a"], self.cols["b"]
+        src = self.using_sources()
+
+        def handle(i):
+            """using 列在来源 frame 里的变量名"""
+            return "c{}".format(src.index(i) + 1) if self.direct else b[i]
+
+        put = Macro.setLocal
+        put("pm_join", self.join)
+        put("pm_notes", ", ".join(self.notes))
+        put("pm_a_refs", " ".join(a[i] for i in self.refs["a"]))
+        put("pm_b_src", " ".join(handle(i) for i in src))
+        if not self.direct:
+            put("pm_b_refs", " ".join(b[i] for i in self.refs["b"]))
+            put("pm_b_load", " ".join(b[i] for i in sorted(set(src) | set(self.refs["b"]))))
+
+        out = [("k", str(k + 1), self.names[("k", k)]) for k in range(len(self.groups))]
+        for s, i, _ in self.items:
+            out.append((s, a[i] if s == "a" else handle(i), self.names[(s, i)]))
+        put("pm_nk", str(len(self.groups)))
+        put("pm_o_kind", " ".join(o[0] for o in out))
+        put("pm_o_src", " ".join(o[1] for o in out))
+        put("pm_o_name", " ".join(o[2] for o in out))
+        for k, (s1, i1, s2, i2, _) in enumerate(self.groups, 1):
+            put("pm_k{}".format(k), " ".join(
+                [s1, a[i1] if s1 == "a" else handle(i1),
+                 s2, a[i2] if s2 == "a" else handle(i2)]
+            ))
+
+    # ── 连接 ─────────────────────────────────────────────────────────────
+    def run(self, con):
+        paths = {"a": get("master_pq"), "b": get("using_pq")}
+        # 文件里实际有哪些列：导出的只有条件列；直接读的 parquet 是全部列
+        in_file = {
+            "a": self.refs["a"],
+            "b": list(range(len(self.cols["b"]))) if self.direct else self.refs["b"],
+        }
+        handles, types, source = {}, {}, {}
+        for s in "ab":
+            cols = [self.cols[s][i] for i in in_file[s]]
+            cnt = Counter(c.lower() for c in cols)
+            # 仅大小写不同的列换成内部句柄，其余保留原名，不带前缀的写法才照常可用
+            hs = [
+                "__pm_{}{}".format(s, i) if cnt[c.lower()] > 1 else c
+                for i, c in zip(in_file[s], cols)
+            ]
+            handles[s] = dict(zip(in_file[s], hs))
+            path = lit(paths[s])
+            desc = con.execute(
+                "DESCRIBE SELECT * FROM read_parquet({})".format(path)
+            ).fetchall()
+            types[s] = {i: desc[k][1] for k, i in enumerate(in_file[s])}
+            alias = ", ".join(q(h) for h in hs + ["__pm_row"])
+            if s == "b" and self.direct:
+                if re.search(r"[*?\[]", paths[s]):
+                    rel = "(SELECT *, row_number() OVER () FROM read_parquet({}))"
+                else:
+                    rel = "(SELECT *, file_row_number + 1 FROM (SELECT * FROM " \
+                          "read_parquet({}, file_row_number = true)))"
+                    alias = ", ".join(q(h) for h in hs + ["__pm_frn", "__pm_row"])
+                rel = rel.format(path)
+            else:
+                rel = "read_parquet({})".format(path)  # 行号由 ado 写在最后一列
+            source[s] = "{} AS {}({})".format(rel, s, alias)
+
+        def sub(m):
+            s = m.group(1).lower()
+            i = self.need(s, ref_name(m.group(2), m.group(3)))
+            return "{}.{}".format(s, q(handles[s][i]))
+
+        def rewrite(expr):
+            return "".join(
+                seg if is_str else _REF.sub(sub, seg) for seg, is_str in split_sql(expr)
             )
 
-    if not out_cols:
-        raise PmergeError("no columns selected")
+        self.check_types(types)
 
-    # ── 完全同名的输出列加 _1/_2 后缀 ────────────────────────────────────
-    used = set()
-    final_cols = []
-    for expr, name in out_cols:
-        base, k = name, 0
-        while name in used:
-            k += 1
-            name = "{}_{}".format(base, k)
-        used.add(name)
-        final_cols.append((expr, name))
-
-    # ── 仅大小写不同的输出列 DuckDB 一样会改名，                          ──
-    # ── 只能先用占位名写出，由 ado 端在 pq use 之后按位置改回真实变量名   ──
-    name_cnt = Counter(n.lower() for _, n in final_cols)
-    seen_lower = set()
-    select_parts = []
-    for i, (expr, name) in enumerate(final_cols):
-        low = name.lower()
-        if name_cnt[low] > 1 and low in seen_lower:
-            holder = "__pm_o{}".format(i)
-            select_parts.append("{} AS {}".format(expr, q(holder)))
-        else:
-            select_parts.append("{} AS {}".format(expr, q(name)))
-        seen_lower.add(low)
-
-    def from_clause(path, side):
-        cols, handles, _ = sides[side]
-        src = "read_parquet('{}') AS {}".format(path, side)
-        if handles != cols:
-            src += "({})".format(", ".join(q(h) for h in handles))
-        return src
-
-    where_sql = ""
-    if where_clause and where_clause.strip():
-        where_sql = "\n        WHERE {}".format(rewrite(where_clause))
-
-    # ── 报告冲突列（完全同名才算冲突，lev/LEV 在 Stata 里是两个变量）──
-    dups = [c for c in using_cols if c in master_cols and c not in case_aliases]
-    if dups:
-        print(
-            "note: using-side duplicate columns renamed with _1 suffix: "
-            + ", ".join(sorted(dups))
+        select = ["a.__pm_row::DOUBLE AS ra", "b.__pm_row::DOUBLE AS rb"]
+        if self.direct:
+            select += [
+                "b.{} AS c{}".format(q(handles["b"][i]), k)
+                for k, i in enumerate(self.using_sources(), 1)
+            ]
+        out = lit(get("output_pq"))
+        sql = "SELECT {}\nFROM {}\n{} JOIN {}".format(
+            ",\n       ".join(select), source["a"], self.join, source["b"]
         )
+        if self.sql_on:
+            sql += "\n  ON {}".format(rewrite(self.sql_on))
+        if self.where:
+            sql += "\nWHERE {}".format(rewrite(self.where))
+        # DuckDB 并行连接不保证顺序：固定为主表原顺序，using 独有的行排在最后
+        sql += "\nORDER BY ra NULLS LAST, rb"
+        Macro.setLocal("pm_sql", " ".join(sql.split()))
+        if get("verbose"):
+            for line in sql.split("\n"):
+                SFIToolkit.displayln(line)
+        con.execute("COPY (\n{}\n) TO {} (FORMAT parquet)".format(sql, out))
 
-    select_cols = ",\n        ".join(select_parts)
-    sql = f"""
-    COPY (
-        SELECT {select_cols}
-        FROM {from_clause(master_pq, 'a')}
-        {jointype} JOIN {from_clause(using_pq, 'b')}
-          ON {rewrite(sql_on)}{where_sql}
-    ) TO '{output_pq}' (FORMAT 'parquet')
-"""
-    # 输出列在 Stata 里应有的名字，按 SELECT 顺序。pq use 读回时会把 do、end、
-    # local 等 Stata/Mata 关键字改成 _do、_end、_local（Stata 本身允许这些变量名），
-    # ado 端据此按位置把名字改回来。
-    out_names = [name for _, name in final_cols]
-    return sql, out_names
+        n, n1, n2, n3 = con.execute(
+            "SELECT count(*), count(*) FILTER (rb IS NULL), "
+            "count(*) FILTER (ra IS NULL), "
+            "count(*) FILTER (ra IS NOT NULL AND rb IS NOT NULL) "
+            "FROM read_parquet({})".format(out)
+        ).fetchone()
+        put = Macro.setLocal
+        for k, v in zip(("pm_n", "pm_n1", "pm_n2", "pm_n3"), (n, n1, n2, n3)):
+            put(k, str(v))
+        for key, col in (("pm_dup_a", "ra"), ("pm_dup_b", "rb")):
+            dup = con.execute(
+                "SELECT count(*) FROM (SELECT 1 FROM read_parquet({}) "
+                "WHERE ra IS NOT NULL AND rb IS NOT NULL GROUP BY {} "
+                "HAVING count(*) > 1)".format(out, col)
+            ).fetchone()[0]
+            put(key, str(dup))
+
+    def check_types(self, types):
+        """字符串与数值直接比较时 DuckDB 会静默转换，'001' 和 '1' 都等于 1"""
+        num = re.compile(r"(U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?|FLOAT|DOUBLE|DECIMAL.*)$")
+        warn = []
+        for expr in (self.sql_on, self.where):
+            text = "".join("''" if is_str else seg for seg, is_str in split_sql(expr))
+            for m in _CMP.finditer(text):
+                g = m.groups()
+                pair = []
+                for s, qd, pl in (g[:3], g[3:]):
+                    s = s.lower()
+                    i = self.need(s, ref_name(qd, pl))
+                    pair.append(("{}.{}".format(s, self.cols[s][i]), types[s][i]))
+                kinds = {
+                    "s" if t == "VARCHAR" else "n" if num.match(t) else "o"
+                    for _, t in pair
+                }
+                if kinds == {"s", "n"}:
+                    warn.append(" and ".join(
+                        "{} ({})".format(n, "string" if t == "VARCHAR" else "numeric")
+                        for n, t in pair
+                    ))
+        Macro.setLocal("pm_type_warn", "; ".join(dict.fromkeys(warn)))
 
 
-con = duckdb.connect()
-Macro.setLocal("pm_error", "")
-Macro.setLocal("pm_out_names", "")
+def main(step):
+    Macro.setLocal("pm_error", "")
+    Macro.setLocal("pm_rc", "0")
+    con = duckdb.connect()
+    try:
+        # 内存不够时的溢出文件也放系统临时目录，不落在工作目录
+        con.execute("SET temp_directory = {}".format(lit(get("pm_tmpdir"))))
+        plan = Plan(con)
+        if step == "plan":
+            plan.export()
+        else:
+            plan.run(con)
+    except PmergeError as err:
+        Macro.setLocal("pm_error", str(err))
+        Macro.setLocal("pm_rc", str(err.rc))
+    except duckdb.Error as err:
+        msg = " ".join(str(err).split("LINE ")[0].split())
+        Macro.setLocal("pm_error", "DuckDB: " + msg.replace("`", "'").replace('"', ""))
+        Macro.setLocal("pm_rc", "198")
+    finally:
+        con.close()
 
-try:
-    sql, out_names = build(con)
-except PmergeError as err:
-    # 交给 ado 端用 Stata 的方式报错，而不是甩一段 Python traceback
-    Macro.setLocal("pm_error", str(err))
-else:
-    Macro.setLocal("pm_out_names", " ".join(out_names))
-    print(sql)
-    con.execute(sql)
 
-con.close()
+main(sys.argv[1])
