@@ -284,6 +284,18 @@ Use `nogenerate` to suppress, or `generate(varname)` to customize the variable n
 
 `r(N)`, `r(N_master)` (obs before the merge), `r(N_matched)`, `r(N_master_only)`, `r(N_using_only)`, `r(N_dup_master)` (master obs matched more than once), `r(N_dup_using)`, `r(jointype)`, `r(sql)`.
 
+## Labels and formats
+
+Master labels never change. For using variables:
+
+| Using file  | Variable labels | Value labels | Date formats |
+| ----------- | --------------- | ------------ | ------------ |
+| `.dta`      | kept            | kept         | kept         |
+| `.parquet`  | kept if saved with `pq save, statametadata` | same | same; otherwise `%tm`, `%tq`, ... show as `%td` |
+| `.sav`      | kept            | kept         | kept         |
+| `.sas7bdat` | kept            | stored outside the file by SAS | kept |
+| `.csv`      | none in file    | none in file | none in file |
+
 ## Differences from native merge
 
 + A numeric missing key is NULL in SQL and never matches, not even another missing; `merge` matches `.` with `.`. Empty strings do match each other.
@@ -297,6 +309,7 @@ Use `nogenerate` to suppress, or `generate(varname)` to customize the variable n
 + The default join is LEFT (was FULL), and generating `_merge` no longer forces FULL. **Write `join(FULL)` where you need using-only rows.**
 + `_merge` is now correct when a key, or the first variable in the ON condition, is missing.
 + `keepcase()` without `keepusing()` keeps the master variables, and malformed groups are errors.
++ `.sav` and `.sas7bdat` files are read by Stata's own `import`: labels are kept, labeled SPSS variables stay numeric (they became strings), and row order is stable.
 + A variable that is not found returns code 111 (was 198).
 + `pmerge, clear` is removed: nothing is written to the working directory any more. Delete that line from old do-files, and delete any `.pmerge_parquet/` folder left by an earlier version.
 

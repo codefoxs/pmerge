@@ -7,12 +7,13 @@ run   在 DuckDB 里只用条件列和行号做连接，写出「主表行号–
 因此存储类型、扩展缺失值、标签和行顺序都不会因为中转而改变。
 using 是 .parquet 时例外，所需的列由 DuckDB 直接读出，不必整表载入 Stata。
 """
+import json
 import re
 import sys
 from collections import Counter
 
 import duckdb
-from sfi import Macro, SFIToolkit
+from sfi import Data, Macro, Missing, SFIToolkit, ValueLabel
 
 
 class PmergeError(Exception):
@@ -341,7 +342,7 @@ class Plan:
             idx += [i for s, i in ((s1, i1), (s2, i2)) if s == "b"]
         return list(dict.fromkeys(idx))
 
-    def export(self):
+    def export(self, con):
         a, b = self.cols["a"], self.cols["b"]
         src = self.using_sources()
 
@@ -362,6 +363,7 @@ class Plan:
         for s, i, _ in self.items:
             out.append((s, a[i] if s == "a" else handle(i), self.names[(s, i)]))
         put("pm_period", str(self.period))
+        put("pm_labels", self.labels(con, src) if self.direct else "")
         put("pm_nk", str(len(self.groups)))
         put("pm_o_kind", " ".join(o[0] for o in out))
         put("pm_o_src", " ".join(o[1] for o in out))
@@ -371,6 +373,25 @@ class Plan:
                 [s1, a[i1] if s1 == "a" else handle(i1),
                  s2, a[i2] if s2 == "a" else handle(i2)]
             ))
+
+    def labels(self, con, src):
+        """pq save, statametadata 存在文件尾部的标签和格式，只取要搬的列"""
+        row = con.execute(
+            "SELECT decode(value) FROM parquet_kv_metadata(?) WHERE decode(key) = ? LIMIT 1",
+            [get("using_pq"), "org.stata.pq.labels.v1"],
+        ).fetchone()
+        if not row:
+            return ""
+        meta = json.loads(row[0])
+        cols = {}
+        for k, i in enumerate(src, 1):
+            info = meta.get("variables", {}).get(self.cols["b"][i])
+            if info:
+                cols["c{}".format(k)] = info
+        used = {v.get("value_label") for v in cols.values()}
+        vls = {k: v for k, v in meta.get("value_labels", {}).items() if k in used}
+        # 宏里的引号和反引号会被 Stata 解释，转成十六进制再传
+        return json.dumps({"cols": cols, "vls": vls}).encode().hex()
 
     # ── 连接 ─────────────────────────────────────────────────────────────
     def run(self, con):
@@ -502,7 +523,31 @@ class Plan:
         Macro.setLocal("pm_type_warn", "; ".join(dict.fromkeys(warn)))
 
 
+def apply_labels():
+    """在当前 frame（刚读回的 parquet 列）上补标签和格式"""
+    if not get("pm_labels"):
+        return
+    meta = json.loads(bytes.fromhex(get("pm_labels")).decode())
+    for name, pairs in meta["vls"].items():
+        ValueLabel.createLabel(name)
+        for val, text in pairs.items():
+            num = Missing.getValue(val) if val.startswith(".") else float(val)
+            ValueLabel.setLabelValue(name, num, text)
+    for col, info in meta["cols"].items():
+        is_str = Data.isVarTypeStr(col) or Data.isVarTypeStrL(col)
+        if info.get("label"):
+            Data.setVarLabel(col, info["label"])
+        fmt = info.get("format", "")
+        if fmt and fmt.endswith("s") == is_str:
+            Data.setVarFormat(col, fmt)
+        if not is_str and info.get("value_label") in meta["vls"]:
+            ValueLabel.setVarValueLabel(col, info["value_label"])
+
+
 def main(step):
+    if step == "labels":
+        apply_labels()
+        return
     Macro.setLocal("pm_error", "")
     Macro.setLocal("pm_rc", "0")
     con = duckdb.connect()
@@ -511,7 +556,7 @@ def main(step):
         con.execute("SET temp_directory = {}".format(lit(get("pm_tmpdir"))))
         plan = Plan(con)
         if step == "plan":
-            plan.export()
+            plan.export(con)
         else:
             plan.run(con)
     except PmergeError as err:

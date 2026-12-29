@@ -105,10 +105,10 @@
 
 {pstd}The {cmd:using} file can be any of the following formats:{p_end}
 
-{pstd}{bf:.parquet} {hline 2} Apache Parquet (used directly by DuckDB, fastest){p_end}
+{pstd}{bf:.parquet} {hline 2} Apache Parquet (used directly by DuckDB, fastest). Labels and formats are kept if the file was saved with {cmd:pq save, statametadata}{p_end}
 {pstd}{bf:.dta} {hline 2} Stata dataset; only the needed variables are read. Also used for files with no or another extension, such as a {help tempfile}{p_end}
-{pstd}{bf:.sas7bdat} {hline 2} SAS dataset (read via {cmd:pq use_sas}){p_end}
-{pstd}{bf:.sav} {hline 2} SPSS dataset (read via {cmd:pq use_spss}){p_end}
+{pstd}{bf:.sas7bdat} {hline 2} SAS dataset (read via {helpb import sas}; variable labels are kept){p_end}
+{pstd}{bf:.sav} {hline 2} SPSS dataset (read via {helpb import spss}; variable and value labels are kept){p_end}
 {pstd}{bf:.csv} {hline 2} Comma-separated values (read via {cmd:pq use_csv}){p_end}
 
 {marker differences}{...}

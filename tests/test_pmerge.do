@@ -512,6 +512,64 @@ pmerge "a.id=b.id" using "nest.parquet", keepusing(y dec) nogen join(LEFT)
 assert y == 2 * _n & dec == _n + 0.25
 di as res "PASS 19: Stata 存不下的列报错，不静默变缺失"
 
+* ---------------------------------------------------------------- 20 标签与日期
+clear
+qui set obs 5
+gen id = _n
+gen g = _n
+replace g = .a in 5
+label define gl 1 "low" 2 `"it's "mid""' .a "refused"
+label values g gl
+label variable g `"Group "A" \`x'"'
+gen m = tm(2020m1) + _n
+gen q = tq(2020q1) + _n
+gen w = tw(2020w1) + _n
+gen d = td(01jan2020) + _n
+gen double c = tc(01jan2020 10:00:00) + _n * 1000
+foreach x in m q w d c {
+    format `x' %t`x'
+    label variable `x' "`x' label"
+}
+gen str5 s = "s" + string(_n)
+label variable s "string"
+save lb, replace
+pq save using "lb.parquet", replace statametadata
+export spss using "lb.sav", replace
+keep id
+label drop gl
+save lm2, replace
+foreach f in dta parquet sav {
+    use lm2, clear
+    pmerge "a.id=b.id" using "lb.`f'", keepusing(g m q w d c s) nogen join(LEFT)
+    foreach x in m q w d c {
+        assert "`: format `x''" == "%t`x'" | ("`x'" == "c" & substr("`: format c'", 1, 3) == "%tc")
+        if "`f'" != "sav" assert "`: variable label `x''" == "`x' label"
+    }
+    assert m == tm(2020m1) + _n & q == tq(2020q1) + _n & w == tw(2020w1) + _n
+    assert d == td(01jan2020) + _n & c == tc(01jan2020 10:00:00) + _n * 1000
+    assert g == _n in 1/4
+    assert mi(g) in 5
+    mata: assert(st_varlabel("g") == "Group " + char(34) + "A" + char(34) + " " + char(96) + "x'")
+    decode g, gen(gs)
+    assert gs == "low" in 1
+    mata: assert(st_sdata(2, "gs") == "it's " + char(34) + "mid" + char(34))
+}
+* 条件里用到日期键
+use lb, clear
+keep id m
+foreach f in dta parquet sav {
+    use lb, clear
+    keep id m
+    pmerge "a.m=b.m" using "lb.`f'", keepusing(b.id) nogen join(LEFT)
+    assert id_1 == id
+}
+* 带值标签的键在 .sav 里仍是数值
+use lb, clear
+keep g
+pmerge "a.g=b.g" using "lb.sav", keepusing(s) nogen join(LEFT)
+assert s == "s" + string(_n) in 1/4
+di as res "PASS 20: dta、parquet、sav 的标签、值标签和日期格式"
+
 cd `"`back'"'
 local fl : dir "`d'" files "*"
 foreach f of local fl {

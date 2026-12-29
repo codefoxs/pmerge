@@ -63,15 +63,29 @@ program define pmerge, rclass
     }
     local N0 = _N
     if `pm_direct' local using_pq `"`using'"'
-    else if inlist("`ext'", "sas7bdat", "sav", "csv") {
-        local reader = cond("`ext'" == "csv", "use_csv", cond("`ext'" == "sav", "use_spss", "use_sas"))
-        local ordered = cond("`ext'" == "csv", "", "preserve_order")
+    else if "`ext'" == "csv" {
         frame create `fu'
         frame `fu' {
-            qui pq `reader' using `"`using'"', clear `ordered'
+            qui pq use_csv using `"`using'"', clear
             qui describe, varlist
             local pm_b_vars `r(varlist)'
         }
+    }
+    else if inlist("`ext'", "sas7bdat", "sav") {
+        * 这里只取变量名和日期格式，数据在解析选项后由 import 读入
+        local reader = cond("`ext'" == "sav", "spss", "sas")
+        frame create `fp'
+        frame `fp' {
+            cap qui pq use_`reader' using `"`using'"', clear in(1/1)
+            if _rc | c(k) == 0 qui import `reader' using "`using'", clear case(preserve)
+            qui describe, varlist
+            local pm_b_vars `r(varlist)'
+            foreach v of local pm_b_vars {
+                local f : format `v'
+                if substr("`f'", 1, 2) == "%t" local pm_hint `pm_hint' `v' `f'
+            }
+        }
+        frame drop `fp'
     }
     else {
         cap qui describe using `"`using'"', varlist
@@ -103,7 +117,8 @@ program define pmerge, rclass
         if _rc {
             if "`pm_b_load'" == "" gettoken pm_b_load : pm_b_vars
             frame create `fu'
-            frame `fu': qui use `pm_b_load' using `"`using'"', clear
+            if "`reader'" == "" frame `fu': qui use `pm_b_load' using `"`using'"', clear
+            else frame `fu': _pmerge_import `reader' "`using'" "`pm_b_load'" "`pm_hint'"
         }
         frame `fu': _pmerge_export "`using_pq'" 1 `pm_b_refs'
     }
@@ -131,6 +146,10 @@ program define pmerge, rclass
     frame create `fp'
     frame `fp': qui pq use "`output_pq'", clear
     local fsrc = cond(`pm_direct', "`fp'", "`fu'")
+    * parquet 里若有 pq save, statametadata 存的标签和格式，先补到 fp 的列上
+    if `pm_direct' & "`pm_b_src'" != "" {
+        frame `fp': python script `"`py'"', args(labels)
+    }
 
     * keepcase 两侧类型不同就无法合并，趁主表还没动先报错
     forvalues k = 1/`pm_nk' {
@@ -222,6 +241,52 @@ program define pmerge, rclass
     return scalar N_master_only = `pm_n1'
     return scalar N_master = `N0'
     return scalar N = `pm_n'
+end
+
+
+* 读 SAS、SPSS：用 Stata 自带的 import。pq 虽快，但 SAS 的行顺序每次不同，
+* SPSS 里带值标签的数值会变成字符，两者都会让合并结果出错。import 不认复合引号。
+cap program drop _pmerge_import
+program define _pmerge_import
+    args reader using vars hint
+    cap qui import `reader' `vars' using "`using'", clear case(preserve)
+    if _rc {
+        qui import `reader' using "`using'", clear case(preserve)
+        keep `vars'
+    }
+    if "`reader'" == "spss" {
+        * import 把 SPSS 的各种日期都读成毫秒，按原来的显示格式换回日、月、季、周
+        qui ds, has(format %tc*)
+        foreach v in `r(varlist)' {
+            local f : format `v'
+            local d ""
+            if strpos("`f'", "HH") continue
+            else if substr("`f'", 1, 4) == "%tcq" local d q
+            else if substr("`f'", 1, 5) == "%tcww" local d w
+            else if strpos(lower("`f'"), "dd") local d d
+            else if strpos("`f'", "Mon") local d m
+            if "`d'" == "" continue
+            if "`d'" == "d" qui replace `v' = dofc(`v')
+            else qui replace `v' = `d'ofd(dofc(`v'))
+            qui recast long `v'
+            format `v' %t`d'
+        }
+        exit
+    }
+    * SAS：import 不认识的日期格式会读成普通数值，按 pq 识别的补上；SAS 以秒计时，Stata 以毫秒
+    while "`hint'" != "" {
+        gettoken v hint : hint
+        gettoken f hint : hint
+        cap confirm numeric variable `v'
+        if _rc continue
+        local now : format `v'
+        if substr("`now'", 1, 2) == "%t" continue
+        if substr("`f'", 1, 3) != "%td" {
+            qui recast double `v'
+            qui replace `v' = `v' * 1000
+        }
+        format `v' `f'
+    }
 end
 
 
