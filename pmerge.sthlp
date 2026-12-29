@@ -184,6 +184,6 @@
 {title:Author}
 
 {pstd}1. 公众号：凯恩斯学计量{p_end}
-{pstd}2. Claude Opus 4.6{p_end}
+{pstd}2. Claude Opus 5.6{p_end}
 
 {phang}{p_end}

@@ -372,4 +372,4 @@ do "tests/test_pmerge.do" "path/to/pmerge"
 ## Author
 
 1. 公众号：凯恩斯学计量
-2. Claude Opus 4.6
+2. Claude Opus 5.6
