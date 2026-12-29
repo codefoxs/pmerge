@@ -570,6 +570,22 @@ pmerge "a.g=b.g" using "lb.sav", keepusing(s) nogen join(LEFT)
 assert s == "s" + string(_n) in 1/4
 di as res "PASS 20: dta、parquet、sav 的标签、值标签和日期格式"
 
+* ---------------------------------------------------------------- 21 只有一行
+foreach j in LEFT FULL INNER RIGHT {
+    foreach k in 1 9 {
+        clear
+        qui set obs 1
+        gen id = `k'
+        pmerge "a.id=b.id" using "lb.dta", keepusing(g s) join(`j')
+        local n = 1 * (`k' == 1 | inlist("`j'", "LEFT", "FULL")) + 5 * (inlist("`j'", "FULL", "RIGHT")) ///
+            - (`k' == 1) * inlist("`j'", "FULL", "RIGHT")
+        assert _N == `n'
+        qui count if _merge == 3
+        assert r(N) == (`k' == 1)
+    }
+}
+di as res "PASS 21: 主表只有一行，匹配与不匹配"
+
 cd `"`back'"'
 local fl : dir "`d'" files "*"
 foreach f of local fl {

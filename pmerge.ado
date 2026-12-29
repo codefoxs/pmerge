@@ -432,6 +432,7 @@ void _pmerge_assemble(string scalar fp, string scalar fsrc, real scalar direct,
     src = tokens(st_local("pm_b_src"))
     tmp = tokens(st_local("b_tmp"))
     at = M ? selectindex(rb :< .) : J(0, 1, .)
+    if (!cols(at)) at = J(0, 1, .)  // 结果只有一行时 selectindex 返回 1x0
     from = direct ? at : rb[at]
     for (j = 1; j <= cols(src); j++) {
         st_framecurrent(fsrc)
