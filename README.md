@@ -304,7 +304,9 @@ Master labels never change. For using variables:
 + `%td` variables are SQL dates in conditions: `a.d>=b.d-30` and `year(a.d)` work; compare with a constant as `a.d >= DATE '2020-01-31'`. `%tm`, `%tq`, `%ty` and similar are plain Stata numbers.
 + In a `.csv` file, codes such as `001` may be read as numbers.
 
-## Changes since 0.1.4
+## What's new in 0.2.0
+
+Changes since 0.1.4:
 
 + The default join is LEFT (was FULL), and generating `_merge` no longer forces FULL. **Write `join(FULL)` where you need using-only rows.**
 + `_merge` is now correct when a key, or the first variable in the ON condition, is missing.

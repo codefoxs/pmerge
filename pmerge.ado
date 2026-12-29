@@ -1,4 +1,4 @@
-*! SQL-style merge for Stata, powered by DuckDB.
+*! Version 0.2.0 SQL-style merge for Stata, powered by DuckDB.
 * 流程：只把条件列和行号写成临时 parquet -> DuckDB 算出行号对照表 -> 主表留在内存，
 * 按行号搬入 using 的列。临时文件和 frame 都用 Stata 的 temp 机制，出错也自动清理。
 

@@ -1,5 +1,5 @@
 {smcl}
-{* *! pmerge}{...}
+{* *! version 0.2.0 30Dec2026}{...}
 {vieweralsosee "[R] merge" "help merge"}{...}
 {vieweralsosee "[R] joinby" "help joinby"}{...}
 {vieweralsosee "[R] pq" "help pq"}{...}
@@ -177,7 +177,7 @@
 
 {pstd}1. Stata 16.0 or later (Python integration required){p_end}
 {pstd}2. Python 3.8+ with the {bf:duckdb} package installed{p_end}
-{pstd}3. {cmd:pq} command installed ({browse "https://github.com/jrothbaum/stata_parquet_io":github.com/mdroste/stata-pq}){p_end}
+{pstd}3. {cmd:pq} command installed ({browse "https://github.com/jrothbaum/stata_parquet_io":github.com/jrothbaum/stata_parquet_io}){p_end}
 {pstd}4. Python path configured in Stata: {cmd:set python_exec "path/to/python.exe", permanently}{p_end}
 
 {marker author}{...}
