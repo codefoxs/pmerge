@@ -310,6 +310,7 @@ Master labels never change. For using variables:
 + `_merge` is now correct when a key, or the first variable in the ON condition, is missing.
 + `keepcase()` without `keepusing()` keeps the master variables, and malformed groups are errors.
 + `.sav` and `.sas7bdat` files are read by Stata's own `import`: labels are kept, labeled SPSS variables stay numeric (they became strings), and row order is stable.
++ On Windows, `clear all` could freeze Stata after `pq` had been used; `pmerge` now keeps the `pq` plugin loaded to avoid this.
 + A variable that is not found returns code 111 (was 198).
 + `pmerge, clear` is removed: nothing is written to the working directory any more. Delete that line from old do-files, and delete any `.pmerge_parquet/` folder left by an earlier version.
 

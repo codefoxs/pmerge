@@ -544,7 +544,23 @@ def apply_labels():
             ValueLabel.setVarValueLabel(col, info["value_label"])
 
 
+def pin_plugin():
+    """让 Windows 不卸载 pq.plugin。
+
+    clear all、discard 会卸载插件，而 pq 的后台线程此时可能没退净，Stata 会偶发卡死。
+    固定后只是 DLL 留在内存里，不影响 pq 重新加载。
+    """
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    handle = wintypes.HMODULE()
+    ctypes.windll.kernel32.GetModuleHandleExW(1, "pq.plugin", ctypes.byref(handle))
+
+
 def main(step):
+    pin_plugin()
     if step == "labels":
         apply_labels()
         return
