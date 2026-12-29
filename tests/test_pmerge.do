@@ -180,11 +180,6 @@ di as res "PASS 5: 字符与数值比较有警告"
 * ---------------------------------------------------------------- 6 临时文件
 mata: st_local("has", strofreal(direxists(".pmerge_parquet")))
 assert `has' == 0
-mkdir .pmerge_parquet
-pmerge, clear
-mata: st_local("has", strofreal(direxists(".pmerge_parquet")))
-assert `has' == 0
-pmerge, clear
 use m, clear
 qui frames dir
 local f0 `r(frames)'

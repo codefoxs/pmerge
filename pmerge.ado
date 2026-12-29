@@ -6,12 +6,6 @@ cap program drop pmerge
 program define pmerge, rclass
     version 16.0
 
-    * pmerge, clear：清理旧版本留在工作目录下的 .pmerge_parquet
-    if ustrregexm(`"`0'"', "^\s*,\s*clear\s*$") {
-        _pmerge_clear
-        exit
-    }
-
     syntax [anything(name=on_cond)] using/, [KEEPUsing(string) JOINtype(string) ///
         KEEPCase(string) WHERE(string asis) NOGENerate GENerate(name)        ///
         UNIQue(string) VERBose]
@@ -227,24 +221,6 @@ program define pmerge, rclass
     return scalar N_master_only = `pm_n1'
     return scalar N_master = `N0'
     return scalar N = `pm_n'
-end
-
-
-cap program drop _pmerge_clear
-program define _pmerge_clear
-    local dir "./.pmerge_parquet"
-    mata: st_local("found", strofreal(direxists("`dir'")))
-    if !`found' {
-        di as txt "pmerge: nothing to clean up"
-        exit
-    }
-    local flist : dir "`dir'" files "*"
-    foreach f of local flist {
-        cap erase "`dir'/`f'"
-    }
-    cap rmdir "`dir'"
-    if _rc di as err "pmerge: failed to remove .pmerge_parquet directory"
-    else di as res "pmerge: temporary files cleaned up"
 end
 
 

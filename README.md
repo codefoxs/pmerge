@@ -51,7 +51,7 @@ ssc install pq, replace
 ```stata
 pmerge "ON_condition" using filename , [options]
 
-pmerge , clear
+pmerge using filename , jointype(CROSS) [options]
 ```
 
 | Option               | Description                                                  |
@@ -65,18 +65,173 @@ pmerge , clear
 | `generate(varname)`  | Custom name for merge indicator. Default: `_merge`           |
 | `verbose`            | Display the SQL query                                        |
 
-At least one of `keepusing()` and `keepcase()` is required. `pmerge, clear` is only needed to remove a `.pmerge_parquet/` folder left behind by an earlier version; temporary files now live in Stata's temporary directory and are removed automatically, so several Stata sessions can run `pmerge` in the same folder.
+At least one of `keepusing()` and `keepcase()` is required. Temporary files live in Stata's temporary directory and are removed automatically, so several Stata sessions can run `pmerge` in the same folder.
 
-## Examples
+## pmerge and SQL side by side
 
-### Basic equi-join
+In both columns, `a` is the master (the data in memory) and `b` is the using file.
+
+<table>
+<tr><th align="left">pmerge</th><th align="left">SQL</th></tr>
+<tr><td colspan="2"><b>Left join</b><br>Keep every master row and add <code>roa</code>.</td></tr>
+<tr>
+<td valign="top">
 
 ```stata
-use master, clear
-pmerge "a.id=b.id" using "supplement.dta", keepusing(x1 x2)
+use firms, clear
+pmerge "a.id=b.id AND a.year=b.year" ///
+    using "roa.dta", ///
+    keepusing(roa) join(LEFT) nogen
 ```
 
-### Range matching (CRSP-Compustat Link Table)
+</td>
+<td valign="top">
+
+```sql
+SELECT a.*, b.roa
+FROM firms a
+LEFT JOIN roa b
+  ON a.id=b.id AND a.year=b.year
+```
+
+</td>
+</tr>
+<tr><td colspan="2"><b>Range join</b><br>Find the link that was valid on each date.</td></tr>
+<tr>
+<td valign="top">
+
+```stata
+use events, clear
+pmerge "a.id=b.id AND a.d BETWEEN b.d1 AND b.d2" ///
+    using "links.dta", ///
+    keepusing(permno) join(LEFT) nogen
+```
+
+</td>
+<td valign="top">
+
+```sql
+SELECT a.*, b.permno
+FROM events a
+LEFT JOIN links b
+  ON a.id=b.id
+  AND a.d BETWEEN b.d1 AND b.d2
+```
+
+</td>
+</tr>
+<tr><td colspan="2"><b>Full join with combined keys</b><br>Keys are filled from whichever side has them.</td></tr>
+<tr>
+<td valign="top">
+
+```stata
+use sa, clear
+pmerge "a.id=b.id AND a.year=b.year" ///
+    using "ww.dta", ///
+    keepcase(a.id b.id id | a.year b.year year) ///
+    keepusing(a.sa b.ww) join(FULL) nogen
+```
+
+</td>
+<td valign="top">
+
+```sql
+SELECT COALESCE(a.id, b.id) AS id,
+  COALESCE(a.year, b.year) AS year,
+  a.sa, b.ww
+FROM sa a
+FULL JOIN ww b
+  ON a.id=b.id AND a.year=b.year
+```
+
+</td>
+</tr>
+<tr><td colspan="2"><b>Inner join with a filter</b><br>Matched rows from 2010 onwards.</td></tr>
+<tr>
+<td valign="top">
+
+```stata
+use firms, clear
+pmerge "a.id=b.id AND a.year=b.year" ///
+    using "roa.dta", ///
+    keepusing(roa) join(INNER) nogen ///
+    where(a.year >= 2010)
+```
+
+</td>
+<td valign="top">
+
+```sql
+SELECT a.*, b.roa
+FROM firms a
+INNER JOIN roa b
+  ON a.id=b.id AND a.year=b.year
+WHERE a.year >= 2010
+```
+
+</td>
+</tr>
+<tr><td colspan="2"><b>Nearest earlier match</b><br>The latest rating on or before each date.</td></tr>
+<tr>
+<td valign="top">
+
+```stata
+use events, clear
+pmerge "a.id=b.id AND a.d>=b.rdate" ///
+    using "ratings.dta", ///
+    keepusing(rating) join(ASOF LEFT) nogen
+```
+
+</td>
+<td valign="top">
+
+```sql
+SELECT a.*, b.rating
+FROM events a
+ASOF LEFT JOIN ratings b
+  ON a.id=b.id AND a.d>=b.rdate
+```
+
+</td>
+</tr>
+<tr><td colspan="2"><b>Cross join</b><br>Every firm paired with every date.</td></tr>
+<tr>
+<td valign="top">
+
+```stata
+use ids, clear
+pmerge using "dates.dta", ///
+    keepusing(date) join(CROSS) nogen
+```
+
+</td>
+<td valign="top">
+
+```sql
+SELECT a.*, b.date
+FROM ids a
+CROSS JOIN dates b
+```
+
+</td>
+</tr>
+</table>
+
+| pmerge                       | SQL                                   |
+| ---------------------------- | ------------------------------------- |
+| data in memory               | `FROM master a`                       |
+| `using "file"` + `join(LEFT)` | `LEFT JOIN file b`                   |
+| `"a.id=b.id"`                | `ON a.id=b.id`                        |
+| `keepusing(x1 x2)`           | `SELECT a.*, b.x1, b.x2`              |
+| `keepusing(a.id b.x1)`       | `SELECT a.id, b.x1`                   |
+| `keepcase(a.id b.id id)`     | `COALESCE(a.id, b.id) AS id`          |
+| `where(a.year >= 2010)`      | `WHERE a.year >= 2010`                |
+
+The SQL column shows the equivalent query. The query `pmerge` actually runs returns row numbers only (see [How it works](#how-it-works)); add `verbose` to display it.
+
+## More examples
+
+### CRSP-Compustat link table
 
 ```stata
 use compustat, clear
@@ -87,44 +242,12 @@ pmerge "a.gvkey=b.gvkey AND a.datadate>=b.linkdt AND (a.datadate<=b.linkenddt OR
 
 `unique(using)` stops with an error, leaving the data unchanged, if the link table would duplicate a master row.
 
-### CROSS JOIN
-
-```stata
-pmerge using "dates.dta", keepusing(date) nogen join(CROSS)
-```
-
-### FULL JOIN with keepcase
-
-When using FULL JOIN, key columns may be null on one side. `keepcase` resolves this by keeping the non-null value:
-
-```stata
-use master, clear
-pmerge "a.stkcd=b.stkcd AND a.year=b.year" using "WW.dta", ///
-    keepusing(a.sa b.ww) join(FULL) ///
-    keepcase(a.stkcd b.stkcd stkcd | a.year b.year year)
-```
-
-### WHERE filter
-
-```stata
-use master, clear
-pmerge "a.stkcd=b.stkcd AND a.year=b.year" using "SA.parquet", ///
-    keepusing(sa) nogen join(LEFT) ///
-    where(a.year >= 2010)
-```
-
-### Cross-format merge (SAS file)
+### Other file formats
 
 ```stata
 use master, clear
 pmerge "a.gvkey=b.gvkey AND a.fyear=b.fyear" using "compustat.sas7bdat", ///
     keepusing(at sale) nogen join(LEFT)
-```
-
-### Clean up temporary files
-
-```stata
-pmerge, clear
 ```
 
 ## How it works
@@ -175,6 +298,7 @@ Use `nogenerate` to suppress, or `generate(varname)` to customize the variable n
 + `_merge` is now correct when a key, or the first variable in the ON condition, is missing.
 + `keepcase()` without `keepusing()` keeps the master variables, and malformed groups are errors.
 + A variable that is not found returns code 111 (was 198).
++ `pmerge, clear` is removed: nothing is written to the working directory any more. Delete that line from old do-files, and delete any `.pmerge_parquet/` folder left by an earlier version.
 
 ## keepusing keeps the master by default
 

@@ -26,8 +26,6 @@
 
 {p 8 14 4}{cmd:pmerge} {cmd:using} {it:filename} , {cmd:jointype(CROSS)} [{it:options}]
 
-{p 8 14 4}{cmd:pmerge} , {opt clear}
-
 {synoptset 45 tabbed}{...}
 {synopthdr}
 {synoptline}
@@ -50,8 +48,6 @@
 
 {syntab: Other}
 {synopt: {opt verb:ose}}Display the SQL query{p_end}
-
-{synopt: {opt clear}}Remove a {bf:.pmerge_parquet/} folder left by an earlier version. Use as {cmd:pmerge, clear}{p_end}
 {synoptline}
 {p2colreset}{...}
 

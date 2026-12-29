@@ -90,5 +90,4 @@ qui count if _merge == 3
 assert r(N) == 3
 di as res "PASS"
 
-pmerge, clear
 di as res _n "ALL KEEPUSING / NAME TESTS PASSED"
